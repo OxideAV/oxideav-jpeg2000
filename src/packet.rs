@@ -1882,38 +1882,68 @@ pub(crate) fn walk_packet_headers_with_choices(
     // equal this running ordinal — a mismatch flags a desynchronised /
     // lost packet, so it is rejected rather than silently mis-decoded.
     let sop_allowed = matches!(sop_eph, SopEphMode::SopOnly | SopEphMode::SopAndEph);
+    let lenient = !packets
+        .iter()
+        .any(|(_, _, split)| *split == SegmentSplit::Mixed);
     for (packet_ordinal, (precinct_index, geometry, split)) in packets.iter().enumerate() {
+        // §B.11: "Any tile's representation may be truncated by
+        // discarding one or more trailing bytes. Also, any number of
+        // whole packets (in order) may be dropped and the final packet
+        // appearing in the tile may be partially truncated." Where the
+        // tile's bytes end, its packets end: the ones that follow in
+        // the progression were dropped, and a last one that is not all
+        // there is left out.
+        //
+        // A T.814 §A.4 MIXED walk is a search that takes "ran past the
+        // end" as the sign of a wrong hypothesis, so there the tile has
+        // to be whole.
+        if pos >= body.len() && lenient {
+            break;
+        }
         if pos > body.len() {
             return Err(Error::PacketHeaderOverrun);
         }
-        if sop_allowed && let Some(nsop) = peek_sop_nsop(&body[pos..])? {
-            // The §A.8.1 counter wraps at 2^16.
-            let expected = (packet_ordinal % 65_536) as u16;
-            if nsop != expected {
-                return Err(Error::InvalidPacketHeader);
+        if sop_allowed {
+            match peek_sop_nsop(&body[pos..]) {
+                Ok(Some(nsop)) => {
+                    // The §A.8.1 counter wraps at 2^16.
+                    let expected = (packet_ordinal % 65_536) as u16;
+                    if nsop != expected {
+                        return Err(Error::InvalidPacketHeader);
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => return Err(error),
             }
         }
         let state = precincts.entry(*precinct_index).or_default();
-        let header = decode_packet_header_with_choices(
+        let header = match decode_packet_header_with_choices(
             &body[pos..],
             geometry,
             state,
             sop_eph,
             *split,
             choices,
-        )?;
-        pos = pos
-            .checked_add(header.bytes_consumed)
-            .ok_or(Error::PacketHeaderOverrun)?;
-        // Skip the body bytes drawn by this packet.
+        ) {
+            Ok(header) => header,
+            Err(Error::UnexpectedEof) if lenient => break,
+            Err(error) => return Err(error),
+        };
+        // Skip the header and the body bytes drawn by this packet.
         let body_bytes = header.total_body_bytes();
         let body_bytes = usize::try_from(body_bytes).map_err(|_| Error::PacketHeaderOverrun)?;
-        pos = pos
-            .checked_add(body_bytes)
+        let end = pos
+            .checked_add(header.bytes_consumed)
+            .and_then(|data| data.checked_add(body_bytes))
             .ok_or(Error::PacketHeaderOverrun)?;
-        if pos > body.len() {
-            return Err(Error::PacketHeaderOverrun);
+        if end > body.len() {
+            if !lenient {
+                return Err(Error::PacketHeaderOverrun);
+            }
+            // The final packet, with part of its data cut off.
+            break;
         }
+        pos = end;
         out.push(header);
     }
     Ok(out)
@@ -3594,28 +3624,51 @@ mod tests {
         assert!(matches!(err, Error::InvalidPacketHeader));
     }
 
+    /// §B.11: a tile may end early — trailing packets dropped whole,
+    /// the last one present cut short. The walk returns the packets
+    /// that are all there.
     #[test]
-    fn walk_rejects_overrun_against_short_body() {
-        // Geometry promises one packet whose body is 100 bytes, but
-        // the buffer only has 8 bytes total (header + small body).
-        let bits = vec![1u8, 1, 1, 0, 0, 1, 0, 1]; // length-5 length field; body=5
-        let mut all = pack_bits(&bits);
-        // No body bytes appended → expect overrun.
-        all.truncate(all.len()); // (no-op; just being explicit)
-        let geom = PacketGeometry {
+    fn walk_stops_where_a_truncated_tile_ends() {
+        let geom = || PacketGeometry {
             sub_bands: vec![SubBandGeometry {
                 width: 1,
                 height: 1,
             }],
             layer: 0,
         };
-        let err = walk_packet_headers(
-            &all,
-            &[(0usize, geom, SegmentSplit::Single)],
-            SopEphMode::None,
-        )
-        .unwrap_err();
-        assert!(matches!(err, Error::PacketHeaderOverrun));
+        // One packet: included, zero bit-planes 0, one pass, Lblock 3,
+        // a 5-byte body.
+        let header = pack_bits(&[1u8, 1, 1, 0, 0, 1, 0, 1]);
+        let mut whole = header.clone();
+        whole.extend_from_slice(&[0xAA; 5]);
+        let packets: Vec<(usize, PacketGeometry, SegmentSplit)> =
+            (0..3).map(|i| (i, geom(), SegmentSplit::Single)).collect();
+
+        // Three whole packets.
+        let three = whole.repeat(3);
+        let walked = walk_packet_headers(&three, &packets, SopEphMode::None).unwrap();
+        assert_eq!(walked.len(), 3);
+
+        // The third dropped: two packets.
+        let two = whole.repeat(2);
+        let walked = walk_packet_headers(&two, &packets, SopEphMode::None).unwrap();
+        assert_eq!(walked.len(), 2);
+        assert!(walked.iter().all(|h| h.total_body_bytes() == 5));
+
+        // The second cut inside its data, and inside its header: one.
+        for cut in [whole.len() + header.len() + 2, whole.len() + header.len()] {
+            let walked = walk_packet_headers(&three[..cut], &packets, SopEphMode::None).unwrap();
+            assert_eq!(walked.len(), 1, "cut at {cut}");
+        }
+
+        // Nothing at all: no packets.
+        let walked = walk_packet_headers(&[], &packets, SopEphMode::None).unwrap();
+        assert!(walked.is_empty());
+
+        // A MIXED walk reads "past the end" as a failed hypothesis.
+        let mixed: Vec<(usize, PacketGeometry, SegmentSplit)> =
+            (0..3).map(|i| (i, geom(), SegmentSplit::Mixed)).collect();
+        assert!(walk_packet_headers(&two, &mixed, SopEphMode::None).is_err());
     }
 
     /// A whole packet header that happens to end on `0xFF`: the walk

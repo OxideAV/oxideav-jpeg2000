@@ -3161,3 +3161,61 @@ fn gray_53_termall_single_pass_contributions_are_segments() {
         decode_j2k_layers(GRAY_TERMALL_LAYERS_53, layers).expect("layer prefix");
     }
 }
+
+/// The first tile-part of `stream` cut down to `keep` bytes of packet
+/// data, `Psot` restated (§B.11: "The tile length marker segment
+/// parameters shall reflect this").
+fn truncate_single_tile_part(stream: &[u8], keep: usize) -> Vec<u8> {
+    let cs = parse_codestream(stream).expect("parse for truncation");
+    assert_eq!(cs.tile_parts.len(), 1, "single tile-part fixture");
+    let tp = &cs.tile_parts[0];
+    let data_start = tp.sod_offset + 2;
+    let mut out = stream[..data_start + keep].to_vec();
+    out.extend_from_slice(&[0xFF, 0xD9]);
+    let psot = (data_start + keep - tp.sot_offset) as u32;
+    out[tp.sot_offset + 6..tp.sot_offset + 10].copy_from_slice(&psot.to_be_bytes());
+    out
+}
+
+/// §B.11: "Any tile's representation may be truncated by discarding
+/// one or more trailing bytes. Also, any number of whole packets (in
+/// order) may be dropped and the final packet appearing in the tile
+/// may be partially truncated." Every prefix of the five-layer
+/// fixture's packet data decodes; quality never goes down as bytes are
+/// added; cutting on a layer boundary gives that layer prefix exactly.
+#[test]
+fn truncated_tile_decodes_the_packets_that_are_there() {
+    let cs = parse_codestream(GRAY_MULTILAYER_53).expect("parse");
+    let tp = &cs.tile_parts[0];
+    let body_len = GRAY_MULTILAYER_53.len() - 2 - (tp.sod_offset + 2);
+    let full = gray_64x64_pattern();
+    let layer_prefixes: Vec<Vec<i32>> = (1..=5u16)
+        .map(|l| {
+            decode_j2k_layers(GRAY_MULTILAYER_53, l)
+                .expect("layer prefix")
+                .components
+                .remove(0)
+                .samples
+        })
+        .collect();
+    let mut matched = [false; 5];
+    let mut last = f64::INFINITY;
+    for keep in 0..=body_len {
+        let cut = truncate_single_tile_part(GRAY_MULTILAYER_53, keep);
+        let img = decode_j2k(&cut).unwrap_or_else(|e| panic!("keep {keep}: {e}"));
+        assert_eq!((img.width, img.height), (64, 64));
+        let samples = &img.components[0].samples;
+        let mse = samples
+            .iter()
+            .zip(&full)
+            .map(|(&a, &b)| f64::from(a - b).powi(2))
+            .sum::<f64>();
+        assert!(mse <= last, "keep {keep}: {mse} > {last}");
+        last = mse;
+        for (l, prefix) in layer_prefixes.iter().enumerate() {
+            matched[l] |= samples == prefix;
+        }
+    }
+    assert_eq!(last, 0.0, "the whole tile is lossless");
+    assert_eq!(matched, [true; 5], "each layer boundary is one of the cuts");
+}
