@@ -9,8 +9,10 @@
 //! Cases: `rgb8-1024` and `rgb16-1024` lossless 5-3, `rgb8-512` lossy
 //! 9-7 (plain and rate-controlled), `rgb8-4k` lossless, a 64-tile
 //! `rgb8-1024-tiles128`, an HTJ2K `ht-rgb8-1024` lossless stream, a
-//! 1 MP lossy `rgb8-1024-lossy97` (plain and HTJ2K), and three 12 MP
-//! pictures (`rgb8-12mp` lossless and lossy, `rgb16-12mp` lossless).
+//! 1 MP lossy `rgb8-1024-lossy97` (plain and HTJ2K), five 12 MP
+//! pictures (`rgb8-12mp` lossless and lossy, `rgb16-12mp` lossless,
+//! `ht-rgb8-12mp` lossless and lossy) and a 50 MP one
+//! (`rgb8-50mp-lossless`, for peak-memory measurements).
 //! `--case` takes a substring, or `=NAME` for one exact case. Each case
 //! is encoded and decoded
 //! `rounds` times after one warm-up; the median and the fastest round
@@ -242,6 +244,43 @@ fn cases() -> Vec<Case> {
             options: base().with_decomposition_levels(5).with_lossy(2),
             registry_keys: &[("levels", "5"), ("lossless", "false"), ("fine_bits", "2")],
             lossless: false,
+        },
+        Case {
+            name: "ht-rgb8-12mp-lossless",
+            width: 4000,
+            height: 3000,
+            bits: 8,
+            options: base()
+                .with_decomposition_levels(5)
+                .with_high_throughput(true),
+            registry_keys: &[("levels", "5"), ("ht", "true")],
+            lossless: true,
+        },
+        Case {
+            name: "ht-rgb8-12mp-lossy97",
+            width: 4000,
+            height: 3000,
+            bits: 8,
+            options: base()
+                .with_decomposition_levels(5)
+                .with_lossy(2)
+                .with_high_throughput(true),
+            registry_keys: &[
+                ("levels", "5"),
+                ("lossless", "false"),
+                ("fine_bits", "2"),
+                ("ht", "true"),
+            ],
+            lossless: false,
+        },
+        Case {
+            name: "rgb8-50mp-lossless",
+            width: 8660,
+            height: 5774,
+            bits: 8,
+            options: base().with_decomposition_levels(5),
+            registry_keys: &[("levels", "5")],
+            lossless: true,
         },
         Case {
             name: "rgb16-12mp-lossless",

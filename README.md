@@ -259,29 +259,54 @@ comparing two builds.
 ### Measured
 
 `cargo run --release --example perf_suite -- --threads N` on one
-18-core Apple M5 Max that other builds were sharing at the time (median
-of 5 – 7 rounds, milliseconds, encode / decode; synthetic images —
-ramps, texture, edges and grain — so the lossless streams carry about
-3.6 bit/sample at 8 bits and 12 bit/sample at 16):
+18-core Apple M5 Max (fastest of 5 – 7 rounds, 3 at 12 MP,
+milliseconds, encode / decode; synthetic images — ramps, texture,
+edges and grain — so the lossless streams carry about 3.6 bit/sample
+at 8 bits and 12 bit/sample at 16). The machine was running many
+other builds at the time (load average around 100), which costs the
+longer cases 15 – 30 % against a quiet run; the hashes of every
+codestream and every decoded picture are the same at every budget.
 
-| case | 1 worker | 8 workers |
+| case | 1 worker | 2 | 4 | 8 |
+|---|---|---|---|---|
+| RGB8 1024², lossless 5-3 | 116 / 102 | 62 / 54 | 32 / 28 | 20 / 18 |
+| RGB16 1024², lossless 5-3 | 293 / 244 | 154 / 126 | 84 / 67 | 47 / 38 |
+| RGB8 1024², lossy 9-7 | 157 / 136 | 87 / 78 | 46 / 42 | 26 / 26 |
+| RGB8 1024², lossless, 64 tiles of 128² | 118 / 102 | 62 / 52 | 34 / 28 | 20 / 15 |
+| RGB8 1024², lossless HTJ2K | 23 / 18 | 14 / 12 | 8.3 / 6.5 | 6.0 / 7.1 |
+| RGB8 1024², lossy 9-7 HTJ2K | 31 / 26 | 21 / 18 | 12 / 11 | 9.0 / 10 |
+| RGB8 4000×3000 (12 MP), lossless 5-3 | 1328 / 1180 | 1110 / 684 | 578 / 341 | 279 / 217 |
+| RGB8 4000×3000, lossy 9-7 | 1720 / 1511 | 960 / 802 | 569 / 501 | 387 / 360 |
+| RGB16 4000×3000, lossless 5-3 | 3317 / 2742 | 1874 / 1617 | 1053 / 813 | 722 / 472 |
+| RGB8 4000×3000, lossless HTJ2K | 256 / 193 | | | |
+| RGB8 4000×3000, lossy 9-7 HTJ2K | 448 / 392 | | | |
+
+The Part 1 pictures scale by 5.2 – 6.5 from one worker to eight at
+1 MP and by 4.2 – 5.8 at 12 MP. The HTJ2K ones, whose block coder now takes half the time or less (below),
+scale by 2.5 – 3.8: what stays on one thread — packet headers,
+assembly, part of the wavelet, the per-thread start-up — is a larger
+share of a 20 ms picture, and at 1 MP four workers decode as fast as
+eight.
+
+Peak resident memory of the same runs, one worker, through the
+contract API (`--only dec --load DIR` / `--only enc`; the process
+holds the packed picture as well):
+
+| picture | decode | encode |
 |---|---|---|
-| RGB8 1024², lossless 5-3 | 98 / 84 | 17 / 15 |
-| RGB16 1024², lossless 5-3 | 252 / 207 | 42 / 34 |
-| RGB8 1024², lossy 9-7 | 128 / 111 | 23 / 23 |
-| RGB8 512², lossy 9-7 | 33 / 29 | 6.2 / 6.6 |
-| RGB8 512², lossy 9-7, 4 layers, 96 kB budget | 44 / 8.5 | 11 / 3.6 |
-| RGB8 3840×2160, lossless 5-3 | 782 / 657 | 134 / 111 |
-| RGB8 1024², lossless, 64 tiles of 128² | 101 / 86 | 18 / 14 |
-| RGB8 4000×3000 (12 MP), lossless 5-3 | 1110 / 945 | 196 / 159 |
-| RGB8 4000×3000, lossy 9-7 | 1499 / 1305 | 281 / 244 |
-| RGB16 4000×3000, lossless 5-3 | 2914 / 2400 | 482 / 374 |
-| RGB8 1024², lossless HTJ2K | 51 / 39 | 11 / 9.5 |
-| RGB8 1024², lossy 9-7 HTJ2K | 57 / 47 | 13 / 14 |
+| RGB8 12 MP, lossless | 316 MiB | 502 MiB |
+| RGB8 12 MP, lossy 9-7 | 592 MiB | 714 MiB |
+| RGB16 12 MP, lossless | 500 MiB | 791 MiB |
+| RGB8 12 MP, lossless HTJ2K | 319 MiB | 527 MiB |
+| RGB8 8660×5774 (50 MP), lossless | 1278 MiB | 2030 MiB |
 
-The part that stays on one thread (packet headers, assembly, the
-per-thread start-up) is what flattens the curve past 8 workers on the
-smaller pictures.
+That is about 26 bytes per pixel decoding RGB8 losslessly and 40
+encoding, and it grows with the picture, not with the tile: the
+decoder keeps one `i32` plane per component for the whole image (12
+bytes per RGB pixel), one component's coefficients, the packed
+picture and the codestream; the irreversible path holds its
+coefficients as `f64`. Eight workers add 3 – 9 MiB. A strip- or
+tile-wise output path that would bound this is not written.
 
 #### Where one worker's time goes
 
@@ -295,13 +320,13 @@ column each):
 | Tier-1: magnitude refinement passes | 19 – 20 | 15 – 16 | 42 – 43 | — |
 | Tier-1: cleanup passes | 20 – 22 | 25 – 28 | 17 – 19 | — |
 | arithmetic decoder, byte refill (out of line) | 1.4 | 1.2 | 1.8 | — |
-| HT block decoder (cleanup + refinement) | — | — | — | 82 |
-| dequantisation (Equations E-6 / E-8) | 1.0 | 1.2 | 0.4 | 2.1 |
-| inverse wavelet | 7 – 10 | 3 – 4 | 1.3 | 5.9 |
-| inverse colour transform | 1.5 | 0.5 | 0.3 | 1.5 |
-| packing the output picture | 0.9 | 1.0 | 0.4 | 1.9 |
-| packet parsing / Tier-2 | 0.7 | 0.6 | 0.1 | 0.9 |
-| allocation, clearing, copies | 2.0 | 1.0 | 0.3 | 5.8 |
+| HT block decoder (cleanup + refinement) | — | — | — | 50 – 53 |
+| dequantisation (Equations E-6 / E-8) | 1.0 | 1.2 | 0.4 | 1 |
+| inverse wavelet | 7 – 10 | 3 – 4 | 1.3 | 25 |
+| inverse colour transform | 1.5 | 0.5 | 0.3 | 1.8 |
+| packing the output picture | 0.9 | 1.0 | 0.4 | (not in this run) |
+| packet parsing / Tier-2 | 0.7 | 0.6 | 0.1 | 1 |
+| allocation, clearing, copies | 2.0 | 1.0 | 0.3 | 19 |
 
 | encode | RGB8 lossy 9-7 | RGB8 lossless | RGB16 lossless | RGB8 HTJ2K |
 |---|---|---|---|---|
@@ -309,11 +334,19 @@ column each):
 | Tier-1: magnitude refinement passes | 19 – 20 | 15 – 17 | 42 – 43 | — |
 | Tier-1: cleanup passes | 20 | 24 – 25 | 15 | — |
 | arithmetic encoder, byte output (out of line) | 6.5 – 7 | 6 | 8.5 | — |
-| HT block encoder | — | — | — | 84 |
-| forward wavelet | 5.3 | 1.5 – 2 | 0.7 | 2.7 |
-| unpacking the picture, colour transform | 0.9 | 1.2 | 0.6 | 2.4 |
-| block set-up, rate bookkeeping, Tier-2 | 3.6 | 4 | 1.9 | 8.3 |
-| allocation, clearing, copies | 0.6 | 1.0 | 0.7 | 2.9 |
+| HT block encoder | — | — | — | 70 |
+| forward wavelet | 5.3 | 1.5 – 2 | 0.7 | 4.8 |
+| unpacking the picture, colour transform | 0.9 | 1.2 | 0.6 | 11 |
+| block set-up, rate bookkeeping, Tier-2 | 3.6 | 4 | 1.9 | 12 |
+| allocation, clearing, copies | 0.6 | 1.0 | 0.7 | 2.2 |
+
+The HTJ2K column is the state after the HT coder was rebuilt (next
+section); its decode figures are of the depth-level decoder
+(`decoder_perf`), so the packing step is not in them. With the
+irreversible 9-7 kernel the HT block decoder is 37 % of an RGB8
+decode, the inverse wavelet 32 %, the Equation E-6 reconstruction
+12 % and the inverse colour transform 7 %; encoding, the HT block
+encoder is 47 % and the forward wavelet 32 %.
 
 The arithmetic coder's decision step is inlined into the three pass
 loops, so it is counted in the pass rows: only its byte-level path is
@@ -379,11 +412,103 @@ instructions, no fewer cycles); and encoder passes that first lay out
 all decisions of a column without branching and then code the list
 (13 % more instructions and 4 % more cycles at 8 bits, worse at 16).
 
-Peak memory for the 3840×2160 case through the contract API is about
-210 MiB decoding and 350 MiB encoding at one worker (the packed
-picture, one `i32` plane per component, one component's coefficients,
-and on the encode side the coded blocks); 8 workers add 10 – 45 MiB of
-per-worker state.
+#### The HT coder, before and after
+
+Both HT block coders used to keep one flag, one magnitude and one
+exponent per sample in separate arrays and to walk them a sample and
+a neighbour at a time; the encoder collected its VLC bits one per
+byte. They now work on packed words (`ht_block`, `htenc_block`):
+
+* **Decoder, cleanup pass (T.814 §7.3).** A CxtVLC codeword is one
+  read of a 1024-entry table keyed by the context and the next seven
+  VLC bits; the entry holds the length and the whole `(ρ, u_off, ε̄ᵏ,
+  ε̄¹)` tuple. The U-VLC prefixes of a quad pair are one read of a
+  256-entry table, suffixes and extensions shifts of the VLC window.
+  The MagSgn and VLC windows are 64 bits wide and topped up inline,
+  eight bytes at a time where no stuffing bit can occur; the four
+  MagSgn values of a quad are taken without a test per value. Samples
+  are stored as `μ | s` words in a raster padded to whole quads. The
+  only thing carried from one quad row to the next is the exponent of
+  the bottom sample row: a quad's four neighbours above are one 32-bit
+  load, and their significance is that load compared with zero. A
+  stream error raises a flag that is tested once per quad row.
+* **Decoder, refinement passes (§7.4 / §7.5).** σ, `r`, `z` and the
+  SigProp signs are one nibble per stripe column; the propagation
+  neighbourhood of a column is three six-bit words and only the
+  dependence of a sample on the one above it in its own column is
+  resolved bit by bit. The neighbourhood honours `SPcod` bit 3 (it
+  stops at the stripe boundary under vertically causal context
+  formation).
+* **Reconstruction.** Equations E-6 / E-8 read the packed words
+  directly; no `CodeBlock` and no per-sample `Coefficient` is built
+  unless an `RGN` is in force.
+* **Encoder.** One pass over two sample rows gives each quad its
+  values `v_n`, its significance pattern and its exponents. The Annex
+  C entry is one read of a table built at compile time (context,
+  pattern, `u_off`, known-bit pattern → codeword, `ε̄ᵏ`, `ε̄¹`), the
+  U-VLC code of a residual one read of a table by `u`. The MagSgn and
+  VLC writers are 64-bit accumulators that move four bytes at a time
+  while no stuffing can occur. The segments are the bytes the previous
+  encoder produced.
+
+The per-sample transcriptions of clause 7 stay in the test build as
+the reference: 6000 blocks through both decoders (valid, damaged,
+truncated, cross-wired, noise; causal and not) and 5000 through both
+encoders agree sample for sample and byte for byte.
+
+One worker, RGB8, before (`6bf51fa`) → after, interleaved runs;
+instructions and cycles are the process counters per picture
+(`/usr/bin/time -l` over 9 rounds less the same over 1), milliseconds
+the fastest round:
+
+| case | instructions (M) | cycles (M) | ms |
+|---|---|---|---|
+| 1024² lossless, decode | 839 → 303 | 201 → 71 | 47 → 21 (×2.3) |
+| 1024² lossless, encode | 1066 → 350 | 270 → 88 | 62 → 24 (×2.6) |
+| 1024² lossy 9-7, decode | 1003 → 450 | 248 → 108 | 94 → 40 (×2.3) |
+| 1024² lossy 9-7, encode | 1199 → 467 | 293 → 126 | 84 → 37 (×2.3) |
+| 4000×3000 lossless, decode | | | 550 → 193 (×2.9) |
+| 4000×3000 lossless, encode | | | 765 → 256 (×3.0) |
+| 4000×3000 lossy 9-7, decode | | | 705 → 392 (×1.8) |
+| 4000×3000 lossy 9-7, encode | | | 825 → 448 (×1.8) |
+
+A 64×64 block of mixed magnitudes costs about 19 cycles and 120
+instructions per sample to decode and 14 cycles and 70 instructions
+to encode. Codestreams and decoded samples are the same as before
+over the conformance corpus, the fixtures, the fuzz corpus and the
+encoder option matrix.
+
+#### Part 1: where the remaining time is
+
+The Annex D coder was not changed in this pass (the encoder gathers a
+code-block's coefficients a row at a time now, worth 6 % of an RGB8
+lossless encode). Counting what the three passes do on the RGB8 1024²
+lossless picture:
+
+| | columns visited | with work | decisions |
+|---|---|---|---|
+| significance propagation | 2.22 M | 1.63 M | 4.04 M magnitude + 2.02 M sign |
+| magnitude refinement | 2.22 M | 1.25 M | 2.56 M |
+| cleanup | 3.01 M | 1.50 M | 2.46 M magnitude + 0.51 M sign + 0.79 M run-length + 0.21 M uniform |
+
+12.6 million decisions in about 410 million cycles: 33 per decision
+(by the shares in the table above, about 35 in the significance pass,
+25 in refinement and 28 in cleanup), against about 10 for the bare
+decoder. Half of all significance decisions make their sample
+significant — a branch nobody predicts.
+
+Measured and dropped: a significance pass for the decoder as a
+two-state machine with no branch on a decoded decision (one decision
+per turn, Table D.1 context in one state and Table D.3 context in the
+other, state, candidate mask and column word moved by selection, the
+neighbours updated once per column and the next column's word carried
+in a register). It decodes the same streams and takes 12 % *more*
+cycles and 19 % more instructions: with the branch, a correctly
+predicted "not significant" lets the next context be formed and
+loaded while the decision is still in flight, and the selection puts
+those loads behind every decision. Halving this coder needs both
+candidate contexts of a decision loaded ahead and chosen afterwards;
+that restructuring is not done.
 
 ## Metadata and colour
 
@@ -456,6 +581,86 @@ allocation-free; `info` reads the main header and JP2 boxes only; the
 decode limits fire before the first plane is allocated. Geometry that
 overflows `usize` is `Unsupported`; a configured limit is
 `LimitExceeded`.
+
+A tile whose data ends early (T.800 §B.11) is not an error: it is
+reconstructed from the packets that are whole. A T.814 MIXED tile and
+a tile with relocated packet headers (`PPM` / `PPT`) have to be
+complete.
+
+## Interoperability, measured
+
+A live matrix against the command-line tools on the development
+machine, used as black boxes (`opj_compress` / `opj_decompress`,
+`ojph_compress` / `ojph_expand`, `jasper`, `ffmpeg`): every stream is
+decoded by this crate and by a tool, component by component. Lossless
+streams must match exactly; lossy ones are held to the tool's own
+decode. The matrix is a local measurement — what it found is pinned by
+the tool-free tests named below.
+
+**Their streams, our decoder** — 1807 streams: five progression
+orders × layer structures × reversible / irreversible, tiles with and
+without offsets and tile-parts, precinct sizes, eleven code-block
+shapes from 4×4 to 1024×4, all 63 combinations of the six code-block
+style bits, 1 – 8 resolutions, SOP / EPH / PLT / TLM, `POC`, `RGN`,
+bit depths 1 – 16 signed and unsigned, sizes from 1×1, seven component
+sub-sampling layouts, 23 pixel formats of a second encoder, HTJ2K
+across the same axes.
+
+| encoder | streams | decoded as the tool decodes them |
+|---|---|---|
+| `opj_compress` | 756 | 750 |
+| `ojph_compress` (HTJ2K) | 395 | 395 |
+| `jasper` | 380 | 380 |
+| `ffmpeg` | 276 | 264, and 12 palette streams with no component-level reference |
+
+Lossless streams are bit-exact. Lossy ones differ from the tool's
+decode by at most 1 up to 14 bits, and by at most 2 at 15 and 16 bits
+(3 in one 16-bit stream).
+The six that fail are one encoder's `-TP R` / `C` / `L` streams over
+tiles that have a resolution level without a precinct: it writes one
+stray byte into that level's tile-part, which reads as a valid
+(empty) packet. Two of the other tools' decoders reject those streams
+as well; they are left unread.
+
+Before this pass the same matrix failed on twelve more, in four
+families, all fixed from the standard:
+
+* a packet header ending on `0xFF` (§B.10.1 — the byte with the
+  stuffed bit belongs to the header); also wrong in the writer;
+* a bypass codeword segment continued in the next quality layer
+  (§B.10.7.2), decoded as two segments — silently wrong samples;
+* a one-pass contribution under termination on each pass, appended to
+  the block's first segment — silently wrong samples;
+* a tile that ends before its last packet (§B.11 allows it), refused.
+
+Pinned by `packet::tests::walk_reads_a_header_that_ends_on_ff`,
+`header_ending_on_ff_carries_its_stuffed_bit`,
+`walk_stops_where_a_truncated_tile_ends`, and in `tests/decode_e2e.rs`
+`gray_53_bypass_segments_continue_across_layers`,
+`gray_53_termall_single_pass_contributions_are_segments` (two
+committed black-box fixtures) and
+`truncated_tile_decodes_the_packets_that_are_there`.
+
+**Our streams, their decoders** — the 323 codestreams of the encoder
+option matrix (`corpus_hash --dump`: seven pictures × every option —
+kernels, levels, code-block and precinct sizes, five progressions,
+layers, rate and PSNR targets, tiles, markers, `PLM` / `PPM` / `PPT`,
+`COC`, ROI, the six style bits, HTJ2K with and without refinement,
+MIXED), each compared with this crate's own decode of it:
+
+| decoder | reads | same samples | within 1 – 2 (lossy) | notes |
+|---|---|---|---|---|
+| `opj_decompress` | 309 | 275 | 34 | refuses the 7 MIXED and the 7 MULTIHT streams |
+| `ffmpeg` | 316 | 293 | 19 | 4 lossless ROI streams decoded differently by this tool alone; refuses the 7 MULTIHT streams |
+| `ojph_expand` (HTJ2K) | 24 | 23 | 1 | one layer, three components at most |
+| `jasper` | 240 | 209 | 13 (and 4 within 3) | no HT, three components at most; its 14 16-bit irreversible decodes come out offset by half the range |
+
+Every stream that a tool accepts agrees with it, except where one
+tool stands alone against the others (ROI in one decoder). The seven
+**MULTIHT** streams (several HT sets per code-block across quality
+layers) are read by none of the four — one says it supports a single
+quality layer — so that emission is checked only against this crate's
+own decoder and the unit tests of the set split.
 
 ## Format specifics
 

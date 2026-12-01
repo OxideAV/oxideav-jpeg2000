@@ -26,6 +26,8 @@ All notable changes to `oxideav-jpeg2000` are recorded here.
 ### Added
 
 - Test `htenc::tests::packed_encoder_matches_the_per_sample_transcription`: 5000 blocks of every shape, density and depth (30-bit magnitudes included) through the packed encoder and the per-sample transcription — the same cleanup and refinement segments byte for byte, or the same refusal.
+- `examples/perf_suite.rs`: cases `ht-rgb8-12mp-lossless`, `ht-rgb8-12mp-lossy97` and `rgb8-50mp-lossless` (the last for peak-memory measurements).
+- README: an "Interoperability, measured" section — a live black-box matrix of 1807 foreign streams (four encoders) into this decoder and of the 323 streams of the encoder option matrix into four decoders, with counts, bounds, what failed before and what is still unread; thread scaling at 1 / 2 / 4 / 8 workers; peak memory at 12 MP and 50 MP; the HT coder before and after; where the Part 1 block coder's time goes and one measured attempt that was dropped.
 - `examples/decoder_perf.rs`: a trailing `once` argument hashes the samples of the first timed round only, so the process's cycle / instruction counters and a sampled profile measure the decoder alone.
 - Test `ht::tests::packed_decoder_matches_the_per_sample_transcription`: 6000 blocks (own-encoder segments of every shape with and without refinement, damaged, truncated and cross-wired segments, noise; causal and not) through the packed decoder and through the per-sample transcription of clause 7 — the same samples, plane counts and `Nb`, or an error from both.
 
