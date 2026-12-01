@@ -41,9 +41,11 @@ use crate::Error;
 use crate::geometry::SubBandOrientation;
 use crate::t1::{CodeBlock, Coefficient};
 
+#[cfg(test)]
 mod tables {
     pub(super) use crate::ht_tables::{CXT_VLC_TABLE_0, CXT_VLC_TABLE_1, CxtVlcEntry};
 }
+#[cfg(test)]
 use tables::{CXT_VLC_TABLE_0, CXT_VLC_TABLE_1, CxtVlcEntry};
 
 /// T.814 Table 2 — MEL exponent table `MEL_E[k]`, `k` in `0..=12`.
@@ -53,6 +55,7 @@ pub(crate) const MEL_E: [u8; 13] = [0, 0, 0, 1, 1, 1, 2, 2, 2, 3, 3, 4, 5];
 // §7.1.2 — MagSgn bit-stream recovery (forward, little-endian, 0xFF-stuffed)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// The HT MagSgn bit-stream (§7.1.2 `importMagSgnBit`).
 ///
 /// Unpacks bits from the MagSgn byte-stream (bytes `0..Pcup` of the HT
@@ -84,6 +87,7 @@ struct MagSgnReader<'a> {
     blocked: bool,
 }
 
+#[cfg(test)]
 impl<'a> MagSgnReader<'a> {
     fn new(dcup: ModDcup<'a>, pcup: usize) -> Self {
         // initMS: all state zero.
@@ -156,6 +160,7 @@ impl<'a> MagSgnReader<'a> {
 // §7.1.3 — MEL bit-stream recovery (forward, big-endian, 0xFF-stuffed)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// State machine for the MEL bit-stream (§7.1.3 `importMELBit`).
 ///
 /// The MEL byte-stream extends forward from byte `Pcup` of the HT
@@ -169,6 +174,7 @@ struct MelReader<'a> {
     mel_tmp: u32,
 }
 
+#[cfg(test)]
 impl<'a> MelReader<'a> {
     fn new(dcup: ModDcup<'a>, pcup: usize, lcup: usize) -> Self {
         // initMEL: MEL_pos = Pcup, rest zero.
@@ -201,6 +207,7 @@ impl<'a> MelReader<'a> {
 // §7.3.3 — MEL symbol decoder (adaptive run-length)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// §7.3.3 MEL symbol decoder wrapping a [`MelReader`].
 struct MelDecoder<'a> {
     reader: MelReader<'a>,
@@ -209,6 +216,7 @@ struct MelDecoder<'a> {
     mel_one: u32,
 }
 
+#[cfg(test)]
 impl<'a> MelDecoder<'a> {
     fn new(reader: MelReader<'a>) -> Self {
         // initMELDecoder: MEL_k = MEL_run = MEL_one = 0.
@@ -253,6 +261,7 @@ impl<'a> MelDecoder<'a> {
 // §7.1.4 — VLC bit-stream recovery (reverse byte order, little-endian)
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// The HT VLC bit-stream (§7.1.4 `importVLCBit`).
 ///
 /// The VLC byte-stream extends *backward* from the last byte of the HT
@@ -280,6 +289,7 @@ struct VlcReader<'a> {
     avail: u32,
 }
 
+#[cfg(test)]
 impl<'a> VlcReader<'a> {
     fn new(dcup: ModDcup<'a>, pcup: usize, lcup: usize) -> Self {
         // initVLC.
@@ -353,6 +363,7 @@ impl<'a> VlcReader<'a> {
 // byte of the HT cleanup segment are overwritten with 1s.
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// A read-only view over the HT cleanup segment that applies the
 /// `modDcup` rewrite of §7.1.1 on every access: `Dcup[Lcup-1]` reads as
 /// `0xFF` and `Dcup[Lcup-2]` reads with its low nibble forced to `1`.
@@ -362,6 +373,7 @@ struct ModDcup<'a> {
     lcup: usize,
 }
 
+#[cfg(test)]
 impl<'a> ModDcup<'a> {
     fn new(bytes: &'a [u8]) -> Self {
         Self {
@@ -390,6 +402,7 @@ impl<'a> ModDcup<'a> {
 // §7.3.5 — CxtVLC code matching
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Result of `decodeCxtVLC` for one quad: the `(ρ, u_off, ε̄ᵏ, ε̄¹)`
 /// tuple.
 #[derive(Debug, Clone, Copy, Default)]
@@ -400,6 +413,7 @@ struct CxtVlcResult {
     e_1: u8,
 }
 
+#[cfg(test)]
 /// Direct-index form of one Annex C CxtVLC table: slot
 /// `(cq << 10) | ((len − 1) << 7) | cwd` holds `1 +` the index of the
 /// first table entry whose `(cq, lw, w)` equals `(cq, len, cwd)`, or
@@ -407,6 +421,7 @@ struct CxtVlcResult {
 /// answered in one read instead of a scan over the table.
 const CXT_VLC_SLOTS: usize = 8 << 10;
 
+#[cfg(test)]
 const fn index_cxt_vlc<const N: usize>(table: &[CxtVlcEntry; N]) -> [u16; CXT_VLC_SLOTS] {
     let mut slots = [0u16; CXT_VLC_SLOTS];
     // Walk backwards so the earliest of any duplicated keys wins, the
@@ -422,9 +437,12 @@ const fn index_cxt_vlc<const N: usize>(table: &[CxtVlcEntry; N]) -> [u16; CXT_VL
     slots
 }
 
+#[cfg(test)]
 const CXT_VLC_INDEX_0: [u16; CXT_VLC_SLOTS] = index_cxt_vlc(&CXT_VLC_TABLE_0);
+#[cfg(test)]
 const CXT_VLC_INDEX_1: [u16; CXT_VLC_SLOTS] = index_cxt_vlc(&CXT_VLC_TABLE_1);
 
+#[cfg(test)]
 /// Look-ahead form of one Annex C CxtVLC table: slot `(cq << 7) | bits`
 /// — the context and the next seven VLC bits, first bit lowest — holds
 /// `(1 + entry index) << 3 | length` of the codeword §7.3.5 matches,
@@ -432,6 +450,7 @@ const CXT_VLC_INDEX_1: [u16; CXT_VLC_SLOTS] = index_cxt_vlc(&CXT_VLC_TABLE_1);
 /// that context; `0` when none does.
 const CXT_VLC_AHEAD: usize = 8 << 7;
 
+#[cfg(test)]
 const fn look_ahead_cxt_vlc(index: &[u16; CXT_VLC_SLOTS]) -> [u16; CXT_VLC_AHEAD] {
     let mut slots = [0u16; CXT_VLC_AHEAD];
     let mut key = 0;
@@ -453,9 +472,12 @@ const fn look_ahead_cxt_vlc(index: &[u16; CXT_VLC_SLOTS]) -> [u16; CXT_VLC_AHEAD
     slots
 }
 
+#[cfg(test)]
 static CXT_VLC_AHEAD_0: [u16; CXT_VLC_AHEAD] = look_ahead_cxt_vlc(&CXT_VLC_INDEX_0);
+#[cfg(test)]
 static CXT_VLC_AHEAD_1: [u16; CXT_VLC_AHEAD] = look_ahead_cxt_vlc(&CXT_VLC_INDEX_1);
 
+#[cfg(test)]
 /// §7.3.5 `decodeCxtVLC` — the procedure imports VLC bits one at a
 /// time, growing the little-endian codeword until a table entry
 /// matches; the look-ahead table gives that entry and its length for
@@ -495,6 +517,7 @@ fn decode_cxt_vlc(
 // §7.3.6 — U-VLC (unsigned residual) decoding
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// §7.3.6 `decodeUPrefix`.
 fn decode_u_prefix(vlc: &mut VlcReader) -> Result<u32, Error> {
     if vlc.bit()? == 1 {
@@ -506,6 +529,7 @@ fn decode_u_prefix(vlc: &mut VlcReader) -> Result<u32, Error> {
     Ok(if vlc.bit()? == 1 { 3 } else { 5 })
 }
 
+#[cfg(test)]
 /// §7.3.6 `decodeUSuffix`.
 fn decode_u_suffix(vlc: &mut VlcReader, u_pfx: u32) -> Result<u32, Error> {
     if u_pfx < 3 {
@@ -522,6 +546,7 @@ fn decode_u_suffix(vlc: &mut VlcReader, u_pfx: u32) -> Result<u32, Error> {
     Ok(val)
 }
 
+#[cfg(test)]
 /// §7.3.6 `decodeUExtension`.
 fn decode_u_extension(vlc: &mut VlcReader, u_sfx: u32) -> Result<u32, Error> {
     if u_sfx < 28 {
@@ -726,6 +751,7 @@ pub(crate) fn exponent_predictor(grid: &HtGrid, qx: usize, qy: usize, rho: u8) -
     }
 }
 
+#[cfg(test)]
 /// Decode one HT cleanup coding pass over a code-block, populating the
 /// significance / magnitude / sign / exponent grids (§7.3).
 fn decode_cleanup(grid: &mut HtGrid, seg: &[u8]) -> Result<(), Error> {
@@ -813,6 +839,7 @@ fn decode_cleanup(grid: &mut HtGrid, seg: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+#[cfg(test)]
 /// §7.3.5 `decodeSigEMB` — AZC quads first consult the MEL symbol.
 fn decode_sig_emb(
     grid: &HtGrid,
@@ -845,6 +872,7 @@ pub(crate) fn apply_sig_pattern(grid: &mut HtGrid, qx: usize, qy: usize, rho: u8
     }
 }
 
+#[cfg(test)]
 /// §7.3.4 / §7.3.6 — decode the unsigned residuals u_q for a quad-pair,
 /// honouring the first-line-pair MEL special case.
 fn decode_u_pair(
@@ -938,6 +966,7 @@ fn decode_u_pair(
     Ok((u1, u2))
 }
 
+#[cfg(test)]
 /// §7.3.7 + §7.3.8 — compute U_q for quad `q` and recover MagSgn values
 /// for its significant samples, writing μ_n / s_n / σ_n / E_n.
 fn decode_quad_magsgn(
@@ -1029,6 +1058,126 @@ pub fn decode_ht_codeblock(
     z_blk: u8,
     s_blk: u32,
 ) -> Result<(CodeBlock, u32), Error> {
+    decode_ht_codeblock_styled(
+        orientation,
+        width,
+        height,
+        mb,
+        cleanup,
+        refinement,
+        z_blk,
+        s_blk,
+        false,
+    )
+}
+
+/// [`decode_ht_codeblock`] with the `SPcod` / `SPcoc` bit 3 reading of
+/// §7.4: when `causal` is set, the propagation neighbourhood of the HT
+/// SigProp pass stops at the stripe boundary below a sample.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_ht_codeblock_styled(
+    orientation: SubBandOrientation,
+    width: usize,
+    height: usize,
+    mb: u32,
+    cleanup: &[u8],
+    refinement: &[u8],
+    z_blk: u8,
+    s_blk: u32,
+    causal: bool,
+) -> Result<(CodeBlock, u32), Error> {
+    assert!(width >= 1 && height >= 1);
+    if z_blk == 0 || cleanup.is_empty() {
+        // No HT segments: all samples are 0 (§7.1.1).
+        return Ok((CodeBlock::new(orientation, width, height), 0));
+    }
+    let samples = crate::ht_block::decode_ht_samples(
+        width, height, cleanup, refinement, z_blk, s_blk, causal,
+    )?;
+    code_block_from_samples(&samples, orientation, mb)
+}
+
+/// §7.6 — hand a decoded HT set over as a [`CodeBlock`]: the magnitude
+/// bits positioned MSB-first inside the band's `mb` bit-planes (the
+/// least-significant decoded plane at weight `2^(Mb − Nb)`, as the
+/// Annex D path stores them), the per-sample decoded-plane counts
+/// `1 + z_n`, and the block-level `Nb` of the cleanup pass.
+pub(crate) fn code_block_from_samples(
+    samples: &crate::ht_block::HtSamples,
+    orientation: SubBandOrientation,
+    mb: u32,
+) -> Result<(CodeBlock, u32), Error> {
+    use crate::ht_block::{FLAG_R, FLAG_SIGN, FLAG_Z};
+    let (width, height, s_blk) = (samples.width, samples.height, samples.s_blk);
+    let nb = (s_blk + 1).min(mb);
+    let mut coefficients = Vec::with_capacity(width * height);
+    let mut decoded_bits = Vec::with_capacity(width * height);
+    let rows = samples.cleanup.vals.chunks_exact(samples.cleanup.stride);
+    for (y, row) in rows.take(height).enumerate() {
+        for (x, &value) in row[..width].iter().enumerate() {
+            let flag = match &samples.flags {
+                Some(flags) => flags[y * width + x],
+                None => 0,
+            };
+            let mu = value & 0x7FFF_FFFF;
+            let refined = flag & FLAG_Z != 0;
+            // A refined sample contributes one further LSB (§7.6
+            // MSB_{S_blk+2} = r_n).
+            let (bits, sample_nb) = if refined {
+                ((mu << 1) | u32::from(flag & FLAG_R), s_blk + 2)
+            } else {
+                (mu, s_blk + 1)
+            };
+            // A non-zero magnitude whose positioned value cannot fit
+            // the 32-bit lane is not representable: reject it rather
+            // than overflow. (The tile decoder bounds `M'b ≤ 31` before
+            // calling in.)
+            let magnitude = if mb > sample_nb {
+                let shift = mb - sample_nb;
+                if bits != 0 && shift > bits.leading_zeros() {
+                    return Err(Error::HtCorruptSegment);
+                }
+                if bits == 0 { 0 } else { bits << shift }
+            } else {
+                bits
+            };
+            // A cleanup-significant sample carries the cleanup sign; one
+            // made significant by the SigProp pass the sign of §7.4.
+            let sign = if mu != 0 {
+                value >> 31 != 0
+            } else {
+                flag & FLAG_SIGN != 0
+            };
+            coefficients.push(Coefficient {
+                magnitude,
+                sigma: mu != 0 || flag & FLAG_R != 0,
+                sign,
+                already_refined: refined,
+            });
+            decoded_bits.push(if refined { 2 } else { 1 });
+        }
+    }
+    let mut block = CodeBlock::from_coefficients(orientation, width, height, coefficients);
+    block.set_decoded_bits_raw(decoded_bits);
+    Ok((block, nb))
+}
+
+/// The decoder as a per-sample transcription of clause 7, one bit and
+/// one neighbour at a time: the reference the packed-word decoder is
+/// tested against.
+#[cfg(test)]
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn decode_ht_codeblock_per_sample(
+    orientation: SubBandOrientation,
+    width: usize,
+    height: usize,
+    mb: u32,
+    cleanup: &[u8],
+    refinement: &[u8],
+    z_blk: u8,
+    s_blk: u32,
+    causal: bool,
+) -> Result<(CodeBlock, u32), Error> {
     assert!(width >= 1 && height >= 1);
     if z_blk == 0 || cleanup.is_empty() {
         // No HT segments: all samples are 0 (§7.1.1).
@@ -1056,7 +1205,7 @@ pub fn decode_ht_codeblock(
     let mut sp_sign = vec![false; width * height];
 
     if z_blk >= 2 {
-        decode_sigprop(&grid, refinement, &mut r, &mut z, &mut sp_sign)?;
+        decode_sigprop(&grid, refinement, &mut r, &mut z, &mut sp_sign, causal)?;
     }
     if z_blk >= 3 {
         decode_magref(&grid, refinement, &mut r, &mut z)?;
@@ -1127,6 +1276,7 @@ pub fn decode_ht_codeblock(
     Ok((block, nb))
 }
 
+#[cfg(test)]
 /// §7.4 — HT SigProp decoding (refinement) pass.
 ///
 /// Recovers refinement bits `r_n` and indicators `z_n` for samples that
@@ -1139,6 +1289,7 @@ fn decode_sigprop(
     r: &mut [u8],
     z: &mut [u8],
     sp_sign: &mut [bool],
+    causal: bool,
 ) -> Result<(), Error> {
     let w = grid.wblk;
     let h = grid.hblk;
@@ -1168,6 +1319,11 @@ fn decode_sigprop(
                     // scan-causal neighbours (§7.4 decodeSigPropMag).
                     let mut mbr = 0u8;
                     for (nx, ny) in neighbours8(x, y, w, h) {
+                        // SPcod / SPcoc bit 3: nothing from a later
+                        // stripe is in the propagation neighbourhood.
+                        if causal && ny / 4 > y / 4 {
+                            continue;
+                        }
                         let nidx = nx + ny * w;
                         mbr |= grid.sigma[nidx] as u8;
                         if scan_causal(nx, ny, x, y) {
@@ -1200,6 +1356,7 @@ fn decode_sigprop(
     Ok(())
 }
 
+#[cfg(test)]
 /// §7.5 — HT MagRef decoding pass: one magnitude bit for every
 /// already-significant sample, following the same stripe scan.
 fn decode_magref(
@@ -1274,6 +1431,7 @@ pub(crate) fn scan_causal(nx: usize, ny: usize, x: usize, y: usize) -> bool {
     nx < x || (nx == x && ny < y)
 }
 
+#[cfg(test)]
 /// §7.1.5 — HT SigProp bit-stream reader (forward from byte 0 of the
 /// refinement segment, big bytes synthesised as 0).
 struct SigPropReader<'a> {
@@ -1284,6 +1442,7 @@ struct SigPropReader<'a> {
     sp_last: u32,
 }
 
+#[cfg(test)]
 impl<'a> SigPropReader<'a> {
     fn new(dref: &'a [u8]) -> Self {
         Self {
@@ -1316,6 +1475,7 @@ impl<'a> SigPropReader<'a> {
     }
 }
 
+#[cfg(test)]
 /// §7.1.6 — HT MagRef bit-stream reader (backward from the last byte of
 /// the refinement segment, bytes before the start synthesised as 0).
 struct MagRefReader<'a> {
@@ -1326,6 +1486,7 @@ struct MagRefReader<'a> {
     mr_last: u32,
 }
 
+#[cfg(test)]
 impl<'a> MagRefReader<'a> {
     fn new(dref: &'a [u8]) -> Self {
         Self {
@@ -1361,6 +1522,175 @@ impl<'a> MagRefReader<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Per sample: magnitude, significance, sign, decoded-plane count.
+    type ObservedSample = (u32, bool, bool, u32);
+
+    /// Everything a caller can observe of a decoded block.
+    fn observable(result: Result<(CodeBlock, u32), Error>) -> Option<(Vec<ObservedSample>, u32)> {
+        let (block, nb) = result.ok()?;
+        let mut samples = Vec::new();
+        for v in 0..block.height() {
+            for u in 0..block.width() {
+                let c = block.coefficient(u, v);
+                // The sign of a zero sample carries no information.
+                samples.push((
+                    c.magnitude,
+                    c.sigma,
+                    c.sigma && c.sign,
+                    block.decoded_bits(u, v),
+                ));
+            }
+        }
+        Some((samples, nb))
+    }
+
+    /// The packed-word decoder against the per-sample transcription of
+    /// clause 7: own-encoder segments of every block shape with and
+    /// without refinement passes, the same segments with bytes
+    /// overwritten, truncated or cross-wired, and plain noise, with
+    /// and without the stripe-causal SigProp neighbourhood — the same
+    /// samples, counts and `Nb`, or an error from both.
+    #[test]
+    fn packed_decoder_matches_the_per_sample_transcription() {
+        let mut state = 0x4854_0497u32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state >> 8
+        };
+        let mut agreed_ok = 0usize;
+        let mut agreed_err = 0usize;
+        for round in 0..6000 {
+            let (w, h) = match next() % 6 {
+                0 => (1 + next() as usize % 4, 1 + next() as usize % 4),
+                1 => (1 + next() as usize % 9, 1 + next() as usize % 70),
+                2 => (1 + next() as usize % 70, 1 + next() as usize % 9),
+                3 => (64, 64),
+                _ => (1 + next() as usize % 33, 1 + next() as usize % 33),
+            };
+            let max_bits = 1 + next() % 12;
+            let density = next() % 5;
+            let mag: Vec<u32> = (0..w * h)
+                .map(|_| {
+                    let keep = match density {
+                        0 => next() % 23 == 0,
+                        1 => next() % 5 == 0,
+                        2 => next() % 2 == 0,
+                        _ => true,
+                    };
+                    if keep {
+                        next() & ((1 << max_bits) - 1)
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let sign: Vec<bool> = (0..w * h).map(|_| next() & 1 == 1).collect();
+            let refine = next() % 2 == 0;
+            let enc = crate::htenc::encode_ht_codeblock(&mag, &sign, w, h, refine).unwrap();
+            let mut cleanup = enc.cleanup.clone();
+            let mut refinement = enc.refinement.clone().unwrap_or_default();
+            let mut z_blk = if enc.refinement.is_some() { 3u8 } else { 1 };
+            let planes = max_bits + 1;
+            let mut s_blk = planes - if z_blk == 3 { 2 } else { 1 };
+            let mut mb = planes;
+            match next() % 8 {
+                // As encoded.
+                0..=2 => {}
+                // Overwritten bytes.
+                3 => {
+                    for _ in 0..1 + next() % 3 {
+                        let at = next() as usize % cleanup.len();
+                        cleanup[at] = match next() % 3 {
+                            0 => 0xFF,
+                            1 => 0x7F,
+                            _ => next() as u8,
+                        };
+                    }
+                }
+                // A different pass count, depth or skip count.
+                4 => {
+                    z_blk = 1 + (next() % 3) as u8;
+                    mb = 1 + next() % 34;
+                    s_blk = next() % 33;
+                }
+                // Refinement bytes damaged or replaced.
+                5 => {
+                    z_blk = 2 + (next() % 2) as u8;
+                    if refinement.is_empty() || next() % 2 == 0 {
+                        refinement = (0..next() % 40).map(|_| next() as u8).collect();
+                    } else {
+                        let at = next() as usize % refinement.len();
+                        refinement[at] = if next() % 2 == 0 { 0xFF } else { next() as u8 };
+                    }
+                }
+                // Truncated cleanup segment.
+                6 => {
+                    let keep = 1 + next() as usize % cleanup.len();
+                    cleanup.truncate(keep);
+                }
+                // Noise.
+                _ => {
+                    cleanup = stuffing_heavy_segment(&mut next);
+                    z_blk = 1 + (next() % 3) as u8;
+                    s_blk = next() % 31;
+                    mb = 1 + next() % 31;
+                }
+            }
+            let orientation = SubBandOrientation::HH;
+            // SPcod / SPcoc bit 3 (§7.4): the SigProp neighbourhood
+            // stops at the stripe boundary.
+            let causal = next() % 3 == 0;
+            let expected = observable(decode_ht_codeblock_per_sample(
+                orientation,
+                w,
+                h,
+                mb,
+                &cleanup,
+                &refinement,
+                z_blk,
+                s_blk,
+                causal,
+            ));
+            let got = observable(decode_ht_codeblock_styled(
+                orientation,
+                w,
+                h,
+                mb,
+                &cleanup,
+                &refinement,
+                z_blk,
+                s_blk,
+                causal,
+            ));
+            assert_eq!(
+                got, expected,
+                "round {round}: {w}x{h} z_blk {z_blk} s_blk {s_blk} mb {mb} causal {causal}"
+            );
+            if !causal {
+                let public = observable(decode_ht_codeblock(
+                    orientation,
+                    w,
+                    h,
+                    mb,
+                    &cleanup,
+                    &refinement,
+                    z_blk,
+                    s_blk,
+                ));
+                assert_eq!(public, expected, "round {round}");
+            }
+            if expected.is_some() {
+                agreed_ok += 1;
+            } else {
+                agreed_err += 1;
+            }
+        }
+        assert!(
+            agreed_ok > 2500 && agreed_err > 300,
+            "{agreed_ok} / {agreed_err}"
+        );
+    }
 
     /// Fuzz regression (ht_block_decode harness): a direct invocation
     /// with the Equation E-2 extreme `Mb = 37` and `S_blk = 0`

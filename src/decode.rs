@@ -84,6 +84,7 @@ use crate::progression::{
 };
 use crate::reassemble::{
     CoefficientSurface, SubBandQuantization, reconstruct_block_5x3, reconstruct_block_9x7,
+    reconstruct_ht_block_5x3, reconstruct_ht_block_9x7,
 };
 use crate::t1::{BitPlaneSequencer, CodeBlock, reset_contexts};
 use crate::{
@@ -354,6 +355,19 @@ impl BlockValues {
             Self::Reversible(reconstruct_block_5x3(block, nb, quant.mb, 0.5))
         } else {
             Self::Irreversible(reconstruct_block_9x7(block, nb, quant.quant, 0.5))
+        }
+    }
+
+    /// The same over the packed samples of an HT set (T.814 §7.6).
+    fn reconstruct_ht(
+        samples: &crate::ht_block::HtSamples,
+        quant: &BandQuant,
+        reversible: bool,
+    ) -> Self {
+        if reversible {
+            Self::Reversible(reconstruct_ht_block_5x3(samples, quant.mb, 0.5))
+        } else {
+            Self::Irreversible(reconstruct_ht_block_9x7(samples, quant.quant, 0.5))
         }
     }
 }
@@ -1750,7 +1764,8 @@ fn ht_tier1_block(
     orientation: SubBandOrientation,
     width: usize,
     height: usize,
-) -> Result<Option<(CodeBlock, u32)>, Error> {
+    causal: bool,
+) -> Result<Option<HtDecoded>, Error> {
     // A block whose passes never resolved a first HT cleanup
     // pass carries only placeholder passes — no HT segments,
     // all samples 0 (§7.1.1 with Z_blk = 0, §B.3 NOTE 4).
@@ -1836,24 +1851,37 @@ fn ht_tier1_block(
         // (Equation E-2) — the §7.6 output would not fit Mb.
         return Err(Error::InvalidPacketHeader);
     }
-    let (mut block, nb_ht) = crate::ht::decode_ht_codeblock(
-        orientation,
+    let samples = crate::ht_block::decode_ht_samples(
         width,
         height,
-        mb_coded,
         &cleanup_seg[j],
         &refine_seg[j],
         z_blk,
         s_blk,
+        causal,
     )?;
+    if s == 0 {
+        // No region of interest: Annex E reads the samples as they are.
+        return Ok(Some(HtDecoded::Samples(samples)));
+    }
+    let (mut block, nb_ht) = crate::ht::code_block_from_samples(&samples, orientation, mb_coded)?;
     // §7.6 Nb(u, v) = S_blk + 1 + z_n: the HT block decoder
     // stores the per-sample `1 + z_n` part, the recorded base
     // supplies the S_blk (the §B.10.5 P plus the placeholder /
     // set-skip planes).
     block.set_zero_bit_planes(s_blk);
-    // §H.1 Maxshift de-scaling (no-op when s == 0).
+    // §H.1 Maxshift de-scaling.
     block.apply_roi_maxshift(mb, s);
-    Ok(Some((block, nb_ht)))
+    Ok(Some(HtDecoded::Block(block, nb_ht)))
+}
+
+/// What the HT block decoder hands to Annex E.
+enum HtDecoded {
+    /// The packed samples of the HT set (§7.6), no `RGN` in force.
+    Samples(crate::ht_block::HtSamples),
+    /// A block the §H.1 Maxshift de-scaling went over, with its
+    /// block-level `Nb`.
+    Block(CodeBlock, u32),
 }
 
 /// Coded bytes a component's blocks must hold per tier-1 worker
@@ -1992,14 +2020,23 @@ fn decode_block_job(
             psb.orientation,
             placement.width() as usize,
             placement.height() as usize,
+            style.vertically_causal,
         ) {
-            Ok(Some((block, nb_ht))) => {
+            Ok(Some(decoded)) => {
+                let values = match &decoded {
+                    HtDecoded::Samples(samples) => {
+                        BlockValues::reconstruct_ht(samples, quant, job.reversible)
+                    }
+                    HtDecoded::Block(block, nb_ht) => {
+                        BlockValues::reconstruct(block, *nb_ht, quant, job.reversible)
+                    }
+                };
                 return Ok(Some(ReconstructedBlock {
                     resolution: *r,
                     sub_band: *sb,
                     placement,
                     orientation: psb.orientation,
-                    values: BlockValues::reconstruct(&block, nb_ht, quant, job.reversible),
+                    values,
                 }));
             }
             Ok(None) => {

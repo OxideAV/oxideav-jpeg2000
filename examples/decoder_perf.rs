@@ -1,7 +1,10 @@
 //! Standalone raw-codestream decoder benchmark:
-//! `cargo run --release --no-default-features --example decoder_perf -- image.j2k [rounds [threads]]`.
+//! `cargo run --release --no-default-features --example decoder_perf -- image.j2k [rounds [threads [once]]]`.
 //! Input I/O, warmup, sample hashing and output destruction are not timed.
-//! `threads` is the decoder's worker budget (default 1: serial).
+//! `threads` is the decoder's worker budget (default 1: serial). A
+//! trailing `once` hashes the samples of the first timed round only, so
+//! that the process as a whole (its cycle and instruction counters, a
+//! sampled profile) is the decoder and little else.
 
 #![forbid(unsafe_code)]
 
@@ -38,8 +41,15 @@ fn main() -> Result<(), Box<dyn Error>> {
         .map(|argument| argument.parse::<usize>())
         .transpose()?
         .unwrap_or(1);
+    let hash_once = match arguments.next().as_deref() {
+        None => false,
+        Some("once") => true,
+        Some(_) => return Err(io::Error::other("the fourth argument can only be `once`").into()),
+    };
     if rounds == 0 || threads == 0 || arguments.next().is_some() {
-        return Err(io::Error::other("use image.j2k [positive rounds [positive threads]]").into());
+        return Err(
+            io::Error::other("use image.j2k [positive rounds [positive threads [once]]]").into(),
+        );
     }
     // No limits: this tool times whatever it is handed.
     let options = DecodeOptions::new().unlimited().with_threads(threads);
@@ -66,7 +76,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             image.width,
             image.height,
             image.components.len(),
-            sample_hash(&image),
+            if hash_once && round > 1 {
+                reference.3
+            } else {
+                sample_hash(&image)
+            },
         );
         if result != reference {
             return Err(io::Error::other("repeated decode changed native samples").into());

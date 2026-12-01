@@ -12,6 +12,7 @@ use crate::Error;
 use crate::dequant::irreversible_step_size;
 use crate::dwt::{Interleaved2D, sr_2d_5x3_threaded, sr_2d_9x7_threaded};
 use crate::geometry::{PrecinctCodeBlock, ResolutionLevel, SubBand, SubBandOrientation};
+use crate::ht_block::HtSamples;
 use crate::t1::CodeBlock;
 
 /// The Equation E-6 / E-8 reconstruction offsets `r · 2^(Mb − Nb)`,
@@ -108,6 +109,90 @@ pub(crate) fn reconstruct_block_9x7(
         None => block.for_each_signed_with_nb(nb, |qb, nb| {
             out.push(value(qb, offsets.get(quant.mb.saturating_sub(nb))));
         }),
+    }
+    out
+}
+
+/// The Equation E-1 value `qb` of one decoded HT sample: its §7.6
+/// magnitude bits `MSB_1 … MSB_Nb` placed at their weights inside the
+/// band's `mb` bit-planes, with the sign.
+#[inline(always)]
+fn ht_qb(bits: u32, negative: bool, nb: u32, mb: u32) -> i64 {
+    let magnitude = i64::from(bits) << mb.saturating_sub(nb).min(31);
+    if negative { -magnitude } else { magnitude }
+}
+
+/// [`reconstruct_block_5x3`] for an HT code-block straight from the
+/// block decoder's packed samples (T.814 §7.6 into Equation E-8):
+/// value for value what the [`CodeBlock`] route yields.
+pub(crate) fn reconstruct_ht_block_5x3(samples: &HtSamples, mb: u32, r: f64) -> Vec<i32> {
+    let mut out = Vec::with_capacity(samples.width * samples.height);
+    let mut offsets = MidpointOffsets::new(r);
+    let whole = |qb: i64| qb.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let partial = |qb: i64, offset: f64| {
+        if qb == 0 {
+            0
+        } else {
+            r_qb_to_i32(qb as f64 + if qb > 0 { offset } else { -offset })
+        }
+    };
+    let cleanup_nb = samples.s_blk + 1;
+    if samples.cleanup_only() && cleanup_nb >= mb {
+        // Every bit-plane decoded by the cleanup pass: `Rqb = qb`, and
+        // `qb` is the magnitude itself.
+        samples.for_each(|bits, negative, _| {
+            let magnitude = bits as i32;
+            out.push(if negative { -magnitude } else { magnitude });
+        });
+    } else if samples.cleanup_only() {
+        let offset = offsets.get(mb - cleanup_nb);
+        samples.for_each(|bits, negative, _| {
+            out.push(partial(ht_qb(bits, negative, cleanup_nb, mb), offset));
+        });
+    } else {
+        samples.for_each(|bits, negative, nb| {
+            let qb = ht_qb(bits, negative, nb, mb);
+            out.push(if nb >= mb {
+                whole(qb)
+            } else {
+                partial(qb, offsets.get(mb - nb))
+            });
+        });
+    }
+    out
+}
+
+/// [`reconstruct_block_9x7`] for an HT code-block straight from the
+/// block decoder's packed samples (T.814 §7.6 into Equation E-6).
+pub(crate) fn reconstruct_ht_block_9x7(
+    samples: &HtSamples,
+    quant: SubBandQuantization,
+    r: f64,
+) -> Vec<f64> {
+    let step = irreversible_step_size(quant.rb, quant.step);
+    let mut out = Vec::with_capacity(samples.width * samples.height);
+    let mut offsets = MidpointOffsets::new(r);
+    let value = |qb: i64, offset: f64| {
+        if qb == 0 {
+            0.0
+        } else {
+            (qb as f64 + if qb > 0 { offset } else { -offset }) * step
+        }
+    };
+    let mb = quant.mb;
+    if samples.cleanup_only() {
+        let nb = samples.s_blk + 1;
+        let offset = offsets.get(mb.saturating_sub(nb));
+        samples.for_each(|bits, negative, _| {
+            out.push(value(ht_qb(bits, negative, nb, mb), offset));
+        });
+    } else {
+        samples.for_each(|bits, negative, nb| {
+            out.push(value(
+                ht_qb(bits, negative, nb, mb),
+                offsets.get(mb.saturating_sub(nb)),
+            ));
+        });
     }
     out
 }

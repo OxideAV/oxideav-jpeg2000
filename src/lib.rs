@@ -88,6 +88,7 @@ pub mod geometry;
 // internal — exposed for tests/fuzz; not part of the stable API
 #[doc(hidden)]
 pub mod ht;
+pub(crate) mod ht_block;
 pub(crate) mod ht_tables;
 // internal — exposed for tests/fuzz; not part of the stable API
 #[doc(hidden)]

@@ -4,6 +4,19 @@ All notable changes to `oxideav-jpeg2000` are recorded here.
 
 ## [Unreleased]
 
+### Performance
+
+- HTJ2K block decoder (T.814 clause 7) rebuilt on packed words (`ht_block`). Cleanup pass: a CxtVLC codeword is one read of a 1024-entry table that carries its length and the whole `(ρ, u_off, ε̄ᵏ, ε̄¹)` tuple; the U-VLC prefixes of a quad pair are one read of a 256-entry table and the suffixes / extensions shifts of the VLC window; the MagSgn and VLC windows are topped up inline, eight bytes at a time where no stuffing bit can occur, and the four MagSgn values of a quad are taken without a per-value availability test; the only state carried between quad rows is the exponent of the bottom sample row (one 32-bit load gives a quad its four neighbours, and their significance); errors are flagged and tested once per quad row. Refinement passes: σ, `r`, `z` and the SigProp signs are one nibble per stripe column, the propagation neighbourhood of a column three six-bit words. The decoded samples go to Equation E-6 / E-8 directly as packed `μ | s` words — no `CodeBlock`, no per-sample `Coefficient` — unless an `RGN` is in force. One worker, cycle counter, RGB8 1024²: lossless 203 → 74 M cycles, lossy 9-7 257 → 129 M. Decoded samples identical over the conformance corpus, fixtures, fuzz corpus and the perf suite.
+
+### Fixed
+
+- HT SigProp pass under vertically causal context formation (`SPcod` / `SPcoc` bit 3, T.814 §7.4): the propagation neighbourhood of a sample now stops at the stripe boundary below it, as §7.4 defines it for that mode; it used to include the first row of the next stripe, so an HT code-block with a refinement segment in a causal tile-component decoded its SigProp bits against the wrong samples.
+
+### Added
+
+- `examples/decoder_perf.rs`: a trailing `once` argument hashes the samples of the first timed round only, so the process's cycle / instruction counters and a sampled profile measure the decoder alone.
+- Test `ht::tests::packed_decoder_matches_the_per_sample_transcription`: 6000 blocks (own-encoder segments of every shape with and without refinement, damaged, truncated and cross-wired segments, noise; causal and not) through the packed decoder and through the per-sample transcription of clause 7 — the same samples, plane counts and `Nb`, or an error from both.
+
 ### Added
 
 - Exif and XMP in JP2 / JPH files, both directions. A top-level `uuid` box (T.800 §I.7.2) with the XMP identifier `BE7ACFCB-97A9-42E8-9C71-999491E3AFAC` (XMP Specification Part 3 §1.1.4, Table 8) holds the UTF-8 packet verbatim; one with the 16 ASCII bytes `JpgTiffExif->JP2` holds an Exif block starting at its TIFF header. `decode` fills `Metadata::exif` / `Metadata::xmp` (wherever the box sits — before or after the codestream, 32-bit, `XLBox` or open-ended length; first box of an identifier wins; an Exif identifier over bytes that are no TIFF structure is an unknown box; an `Exif\0\0` code in front of the TIFF header is tolerated), `info` sets `has_exif` / `has_xmp`, and `encode` writes both boxes between the JP2 Header and the codestream from the image's metadata. The three staged files written end to end by independent producers decode to their expected payloads and pixels exactly, and re-wrapping their codestreams with the extracted payloads reproduces each file byte for byte.

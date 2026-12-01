@@ -83,7 +83,10 @@ use crate::geometry::{
 use crate::t1::CodeBlock;
 
 mod surface;
-pub(crate) use surface::{CoefficientSurface, reconstruct_block_5x3, reconstruct_block_9x7};
+pub(crate) use surface::{
+    CoefficientSurface, reconstruct_block_5x3, reconstruct_block_9x7, reconstruct_ht_block_5x3,
+    reconstruct_ht_block_9x7,
+};
 
 /// One decoded code-block ready to be scattered into a sub-band array.
 ///
