@@ -8,12 +8,19 @@ All notable changes to `oxideav-jpeg2000` are recorded here.
 
 - HTJ2K block decoder (T.814 clause 7) rebuilt on packed words (`ht_block`). Cleanup pass: a CxtVLC codeword is one read of a 1024-entry table that carries its length and the whole `(ρ, u_off, ε̄ᵏ, ε̄¹)` tuple; the U-VLC prefixes of a quad pair are one read of a 256-entry table and the suffixes / extensions shifts of the VLC window; the MagSgn and VLC windows are topped up inline, eight bytes at a time where no stuffing bit can occur, and the four MagSgn values of a quad are taken without a per-value availability test; the only state carried between quad rows is the exponent of the bottom sample row (one 32-bit load gives a quad its four neighbours, and their significance); errors are flagged and tested once per quad row. Refinement passes: σ, `r`, `z` and the SigProp signs are one nibble per stripe column, the propagation neighbourhood of a column three six-bit words. The decoded samples go to Equation E-6 / E-8 directly as packed `μ | s` words — no `CodeBlock`, no per-sample `Coefficient` — unless an `RGN` is in force. One worker, cycle counter, RGB8 1024²: lossless 203 → 74 M cycles, lossy 9-7 257 → 129 M. Decoded samples identical over the conformance corpus, fixtures, fuzz corpus and the perf suite.
 
+- HTJ2K block encoder (T.814 clause 7 run forward) rebuilt the same way (`htenc_block`), emitting the same bytes: the samples of a quad row are turned into values `v_n`, significance patterns and exponents in one pass over the two sample rows; the Annex C entry of a quad is one read of a table built at compile time (context, pattern, `u_off`, known-bit pattern → codeword, `ε̄ᵏ`, `ε̄¹`); the U-VLC code of a residual is one read of a table by `u`, and the prefixes, suffixes and extensions of a quad pair go out as one word; the MagSgn and VLC writers are 64-bit accumulators that move four bytes at a time while no stuffing can occur (the VLC bits used to be kept one per byte until the segment was assembled). The refinement segment is built on stripe-column nibbles like the decoder's. The block job gathers a code-block's coefficients a row at a time (this also serves the Annex D coder: RGB8 1024² lossless encode 501 → 470 M cycles). One worker, cycle counter, RGB8 1024² HTJ2K encode: lossless 261 → 82 M cycles, lossy 9-7 310 → 135 M; codestreams byte-identical.
+
+### Changed
+
+- `htenc::encode_ht_cleanup_segment` refuses a magnitude of 2³¹ or more with `Error::NotImplemented` (the value `v_n = 2(μ_n − 1) + s_n` does not fit the 32-bit lane; such an input used to overflow), and likewise a quad whose unmarked samples would need `m_n = 32` MagSgn bits.
+
 ### Fixed
 
 - HT SigProp pass under vertically causal context formation (`SPcod` / `SPcoc` bit 3, T.814 §7.4): the propagation neighbourhood of a sample now stops at the stripe boundary below it, as §7.4 defines it for that mode; it used to include the first row of the next stripe, so an HT code-block with a refinement segment in a causal tile-component decoded its SigProp bits against the wrong samples.
 
 ### Added
 
+- Test `htenc::tests::packed_encoder_matches_the_per_sample_transcription`: 5000 blocks of every shape, density and depth (30-bit magnitudes included) through the packed encoder and the per-sample transcription — the same cleanup and refinement segments byte for byte, or the same refusal.
 - `examples/decoder_perf.rs`: a trailing `once` argument hashes the samples of the first timed round only, so the process's cycle / instruction counters and a sampled profile measure the decoder alone.
 - Test `ht::tests::packed_decoder_matches_the_per_sample_transcription`: 6000 blocks (own-encoder segments of every shape with and without refinement, damaged, truncated and cross-wired segments, noise; causal and not) through the packed decoder and through the per-sample transcription of clause 7 — the same samples, plane counts and `Nb`, or an error from both.
 

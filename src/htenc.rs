@@ -48,15 +48,17 @@
 //! 15444-15). No external HTJ2K implementation was consulted.
 
 use crate::Error;
-use crate::ht::{
-    HtGrid, MEL_E, apply_sig_pattern, exponent_predictor, magnitude_exponent, quad_context,
-};
+use crate::ht::MEL_E;
+#[cfg(test)]
+use crate::ht::{HtGrid, apply_sig_pattern, exponent_predictor, magnitude_exponent, quad_context};
+#[cfg(test)]
 use crate::ht_tables::{CXT_VLC_TABLE_0, CXT_VLC_TABLE_1, CxtVlcEntry};
 
 // ---------------------------------------------------------------------------
 // §7.1.2 dual — MagSgn bit-stream writer (forward, little-endian).
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Writes the MagSgn bit-stream: bits pack little-endian into forward
 /// bytes; a byte following an emitted `0xFF` carries only 7 payload
 /// bits (its MSB is the zero stuffing bit `importMagSgnBit` checks).
@@ -67,6 +69,7 @@ struct MagSgnWriter {
     cap: u32,
 }
 
+#[cfg(test)]
 impl MagSgnWriter {
     fn new() -> Self {
         Self {
@@ -119,7 +122,7 @@ impl MagSgnWriter {
 /// Writes the MEL bit-stream: bits pack big-endian (MSB first) into
 /// forward bytes; the byte after an emitted `0xFF` carries 7 payload
 /// bits in its low positions (`importMELBit` starts that byte at bit 6).
-struct MelWriter {
+pub(crate) struct MelWriter {
     out: Vec<u8>,
     tmp: u32,
     used: u32,
@@ -172,14 +175,14 @@ impl MelWriter {
 /// complete `2^MEL_E[k]` run emitting a `1` bit (ladder up), and each
 /// terminating `1` symbol emitting a `0` bit plus the partial run
 /// length in `MEL_E[k]` big-endian bits (ladder down).
-struct MelEncoder {
+pub(crate) struct MelEncoder {
     writer: MelWriter,
     k: usize,
     run: u32,
 }
 
 impl MelEncoder {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             writer: MelWriter::new(),
             k: 0,
@@ -187,7 +190,8 @@ impl MelEncoder {
         }
     }
 
-    fn sym(&mut self, s: u8) {
+    #[inline(always)]
+    pub(crate) fn sym(&mut self, s: u8) {
         if s == 0 {
             self.run += 1;
             if self.run == 1 << MEL_E[self.k] {
@@ -209,7 +213,7 @@ impl MelEncoder {
     /// Close a pending zero-run by claiming a complete run: the decoder
     /// gets at least as many zeros as remain owed and never asks for
     /// more.
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         if self.run > 0 {
             self.writer.bit(1);
         }
@@ -221,6 +225,7 @@ impl MelEncoder {
 // §7.1.4 dual — VLC bit-stream writer (reverse byte order).
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Collects the VLC bit sequence in decode order, then packs it into
 /// the backward-growing byte layout `importVLCBit` unwinds: the first
 /// four (or three) bits fill the high nibble of the second-last
@@ -232,6 +237,7 @@ struct VlcWriter {
     bits: Vec<u8>,
 }
 
+#[cfg(test)]
 impl VlcWriter {
     fn new() -> Self {
         Self { bits: Vec::new() }
@@ -310,6 +316,7 @@ impl VlcWriter {
 // §7.3.6 dual — U-VLC residual encoding.
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Split `u ≥ 1` into the Formula (3) `(prefix, suffix, extension)`
 /// triple: `u = pfx + sfx + 4·ext`.
 fn u_parts(u: u32) -> (u32, u32, u32) {
@@ -329,6 +336,7 @@ fn u_parts(u: u32) -> (u32, u32, u32) {
     }
 }
 
+#[cfg(test)]
 /// §7.3.6 `decodeUPrefix` dual: "1" → 1, "01" → 2, "001" → 3, "000" → 5.
 fn encode_u_prefix(vlc: &mut VlcWriter, pfx: u32) {
     match pfx {
@@ -350,6 +358,7 @@ fn encode_u_prefix(vlc: &mut VlcWriter, pfx: u32) {
     }
 }
 
+#[cfg(test)]
 /// §7.3.6 `decodeUSuffix` dual: none below prefix 3, one bit at
 /// prefix 3, five little-endian bits at prefix 5.
 fn encode_u_suffix(vlc: &mut VlcWriter, pfx: u32, sfx: u32) {
@@ -365,6 +374,7 @@ fn encode_u_suffix(vlc: &mut VlcWriter, pfx: u32, sfx: u32) {
     }
 }
 
+#[cfg(test)]
 /// §7.3.6 `decodeUExtension` dual: four little-endian bits when the
 /// suffix reached 28.
 fn encode_u_extension(vlc: &mut VlcWriter, sfx: u32, ext: u32) {
@@ -380,6 +390,7 @@ fn encode_u_extension(vlc: &mut VlcWriter, sfx: u32, ext: u32) {
 // §7.3.5 dual — CxtVLC codeword selection.
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Choose an Annex C entry for `(cq, ρ, u_off)` compatible with the
 /// quad's magnitude data.
 ///
@@ -444,6 +455,7 @@ fn choose_cxt_vlc(
     }
 }
 
+#[cfg(test)]
 /// The table scan behind [`choose_cxt_vlc`]: the usable entry marking
 /// the most samples, then the shortest codeword.
 fn scan_cxt_vlc(
@@ -470,6 +482,7 @@ fn scan_cxt_vlc(
 // §7.3 forward — one quad's derived coding quantities.
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Everything the §7.3.4 interleave needs for one quad, computed
 /// before any stream bytes are emitted for its pair.
 struct QuadPlan {
@@ -485,6 +498,7 @@ struct QuadPlan {
     len: u8,
 }
 
+#[cfg(test)]
 /// Derive quad `q`'s significance pattern, context, `U_q` / `u_q` and
 /// EMB patterns from the grid samples (which must already hold μ / s /
 /// σ / E for *previous* quads; this quad's σ is applied here so the
@@ -568,6 +582,7 @@ fn plan_quad(
     })
 }
 
+#[cfg(test)]
 /// §7.3.8 forward — write quad `q`'s significant-sample MagSgn values
 /// and commit μ / s / E into the grid (feeding later predictors).
 fn emit_quad_magsgn(
@@ -624,6 +639,21 @@ fn emit_quad_magsgn(
 /// §7.1.1 `Scup ≤ 4079` bound is rejected with
 /// [`Error::NotImplemented`].
 pub fn encode_ht_cleanup_segment(
+    mu: &[u32],
+    sign: &[bool],
+    width: usize,
+    height: usize,
+) -> Result<Vec<u8>, Error> {
+    assert!(width >= 1 && height >= 1);
+    assert_eq!(mu.len(), width * height);
+    assert_eq!(sign.len(), width * height);
+    crate::htenc_block::encode_cleanup(mu, sign, width, height)
+}
+
+/// The cleanup encoder as a per-sample transcription of §7.3 run
+/// forward: the reference the packed-word encoder is tested against.
+#[cfg(test)]
+pub(crate) fn encode_ht_cleanup_segment_per_sample(
     mu: &[u32],
     sign: &[bool],
     width: usize,
@@ -692,6 +722,7 @@ pub fn encode_ht_cleanup_segment(
     Ok(seg)
 }
 
+#[cfg(test)]
 /// §7.3.5 `decodeSigEMB` dual: an all-zero-context quad first spends a
 /// MEL symbol (0 = entirely insignificant, no codeword); every other
 /// case emits the Annex C codeword for the quad's tuple.
@@ -705,6 +736,7 @@ fn emit_sig_emb(mel: &mut MelEncoder, vlc: &mut VlcWriter, plan: &QuadPlan) {
     vlc.codeword(u32::from(plan.cwd), u32::from(plan.len));
 }
 
+#[cfg(test)]
 /// §7.3.4 / §7.3.6 dual of `decode_u_pair`: the interleaved residual
 /// coding for a quad-pair, honouring the first-line-pair MEL gate (a
 /// `1` symbol switches both quads to Formula (4) `u − 2` coding; a `0`
@@ -788,7 +820,7 @@ fn emit_u_pair(
 /// Writes the SigProp bit-stream: bits pack LSB-first into forward
 /// bytes; the byte following an emitted `0xFF` carries only 7 payload
 /// bits with a zero MSB (the §7.1.5 stuffing bit the reader validates).
-struct SigPropWriter {
+pub(crate) struct SigPropWriter {
     out: Vec<u8>,
     tmp: u32,
     used: u32,
@@ -796,7 +828,7 @@ struct SigPropWriter {
 }
 
 impl SigPropWriter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             out: Vec::new(),
             tmp: 0,
@@ -805,7 +837,7 @@ impl SigPropWriter {
         }
     }
 
-    fn bit(&mut self, b: u32) {
+    pub(crate) fn bit(&mut self, b: u32) {
         self.tmp |= (b & 1) << self.used;
         self.used += 1;
         if self.used == self.cap {
@@ -818,7 +850,7 @@ impl SigPropWriter {
 
     /// Pad any partial byte with `0` bits (never read — the §7.4 pass
     /// consumes exactly the coded bits) and return the stream.
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         if self.used > 0 {
             self.out.push(self.tmp as u8);
         }
@@ -838,7 +870,7 @@ impl SigPropWriter {
 /// writer packs the bit sequence into bytes in *reader* order,
 /// mirroring the same state machine; [`Self::finish`] returns the bytes
 /// ready to be appended reversed at the segment tail.
-struct MagRefWriter {
+pub(crate) struct MagRefWriter {
     /// Bytes in reader order (first-read byte first).
     out: Vec<u8>,
     tmp: u32,
@@ -847,7 +879,7 @@ struct MagRefWriter {
 }
 
 impl MagRefWriter {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             out: Vec::new(),
             tmp: 0,
@@ -863,7 +895,7 @@ impl MagRefWriter {
         self.used = 0;
     }
 
-    fn bit(&mut self, b: u32) {
+    pub(crate) fn bit(&mut self, b: u32) {
         self.tmp |= (b & 1) << self.used;
         self.used += 1;
         // §7.1.6: with the previous byte above 0x8F, a byte whose low
@@ -879,7 +911,7 @@ impl MagRefWriter {
     /// Pad any partial byte with `0` bits (a zero-padded byte can never
     /// re-trigger the low-seven-ones rule retroactively; the pad is
     /// never read) and return the bytes in reader order.
-    fn finish(mut self) -> Vec<u8> {
+    pub(crate) fn finish(mut self) -> Vec<u8> {
         if self.used > 0 {
             self.out.push(self.tmp as u8);
         }
@@ -907,6 +939,21 @@ impl MagRefWriter {
 /// losslessly from this pass structure, so the caller must keep the
 /// cleanup at bit-plane 0 instead.
 pub fn encode_ht_refinement_segment(
+    mag: &[u32],
+    sign: &[bool],
+    width: usize,
+    height: usize,
+) -> Option<Vec<u8>> {
+    assert!(width >= 1 && height >= 1);
+    assert_eq!(mag.len(), width * height);
+    assert_eq!(sign.len(), width * height);
+    crate::htenc_block::encode_refinement(mag, sign, width, height)
+}
+
+/// The refinement encoder one sample and one neighbour at a time: the
+/// reference the packed-word encoder is tested against.
+#[cfg(test)]
+pub(crate) fn encode_ht_refinement_segment_per_sample(
     mag: &[u32],
     sign: &[bool],
     width: usize,
@@ -1065,6 +1112,83 @@ mod tests {
     use super::*;
     use crate::geometry::SubBandOrientation;
     use crate::ht::decode_ht_codeblock;
+
+    /// The packed-word encoder against the per-sample transcription:
+    /// the same cleanup and refinement segments byte for byte (or the
+    /// same refusal) over every block shape, density and depth,
+    /// magnitudes at the edge of the value lane included.
+    #[test]
+    fn packed_encoder_matches_the_per_sample_transcription() {
+        let mut state = 0x4854_e0c0u32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state >> 8
+        };
+        let (mut segments, mut refinements, mut refused) = (0usize, 0usize, 0usize);
+        for round in 0..5000 {
+            let (w, h) = match next() % 6 {
+                0 => (1 + next() as usize % 4, 1 + next() as usize % 4),
+                1 => (1 + next() as usize % 9, 1 + next() as usize % 70),
+                2 => (1 + next() as usize % 70, 1 + next() as usize % 9),
+                3 => (64, 64),
+                _ => (1 + next() as usize % 33, 1 + next() as usize % 33),
+            };
+            let max_bits = match next() % 8 {
+                0 => 30,
+                1 => 1,
+                _ => 1 + next() % 16,
+            };
+            let density = next() % 6;
+            let mag: Vec<u32> = (0..w * h)
+                .map(|_| {
+                    let keep = match density {
+                        0 => next() % 41 == 0,
+                        1 => next() % 7 == 0,
+                        2 => next() % 2 == 0,
+                        _ => true,
+                    };
+                    // Wide magnitudes need more than the generator's 24
+                    // bits.
+                    let wide = (next() << 8) ^ next();
+                    if keep {
+                        wide & ((1 << max_bits) - 1)
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            let sign: Vec<bool> = (0..w * h).map(|_| next() & 1 == 1).collect();
+            let expected = encode_ht_cleanup_segment_per_sample(&mag, &sign, w, h);
+            let got = encode_ht_cleanup_segment(&mag, &sign, w, h);
+            assert_eq!(
+                got.as_ref().ok(),
+                expected.as_ref().ok(),
+                "round {round}: {w}x{h}"
+            );
+            if expected.is_ok() {
+                segments += 1;
+            } else {
+                refused += 1;
+            }
+            let expected = encode_ht_refinement_segment_per_sample(&mag, &sign, w, h);
+            let got = encode_ht_refinement_segment(&mag, &sign, w, h);
+            assert_eq!(got, expected, "round {round}: {w}x{h} refinement");
+            refinements += usize::from(expected.is_some());
+        }
+        assert!(
+            segments > 4000 && refinements > 1500,
+            "{segments} / {refinements} / {refused}"
+        );
+    }
+
+    /// A magnitude of 2³¹ or more is outside the value lane.
+    #[test]
+    fn magnitudes_past_the_value_lane_are_refused() {
+        for mu in [1u32 << 31, u32::MAX] {
+            let err = encode_ht_cleanup_segment(&[1, mu, 0, 3], &[false; 4], 2, 2);
+            assert!(matches!(err, Err(Error::NotImplemented)));
+        }
+    }
 
     fn lcg(state: &mut u32) -> u32 {
         *state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);

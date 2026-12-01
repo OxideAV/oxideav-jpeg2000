@@ -564,6 +564,7 @@ fn decode_u_extension(vlc: &mut VlcReader, u_sfx: u32) -> Result<u32, Error> {
 // §7.3.2 / Table 1 — magnitude exponent E_n from magnitude μ_n.
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// `E_n = min{E ∈ ℕ | (2μ − 1) < 2^E}` (§7.3.2). `E(0) = 0`, `E(1) = 1`,
 /// `E(2) = 2`, `E(3..=4) = 3`, … per Table 1.
 pub(crate) fn magnitude_exponent(mu: u32) -> u32 {
@@ -582,6 +583,7 @@ pub(crate) fn magnitude_exponent(mu: u32) -> u32 {
 // §7.3 — HT cleanup decode (the bulk of the block-decoding work).
 // ---------------------------------------------------------------------------
 
+#[cfg(test)]
 /// Per-quad decoded state accumulated through the cleanup pass.
 #[derive(Clone, Copy, Default)]
 pub(crate) struct QuadState {
@@ -597,6 +599,7 @@ pub(crate) struct QuadState {
     pub(crate) u_big: u32,
 }
 
+#[cfg(test)]
 /// Working grid for the cleanup pass, indexed by quad scan order.
 ///
 /// Sample location `n = 4q + j` maps to sub-band coordinates
@@ -621,6 +624,7 @@ pub(crate) struct HtGrid {
     pub(crate) quads: Vec<QuadState>,
 }
 
+#[cfg(test)]
 impl HtGrid {
     pub(crate) fn new(wblk: usize, hblk: usize) -> Self {
         let qw = wblk.div_ceil(2);
@@ -675,6 +679,7 @@ impl HtGrid {
     }
 }
 
+#[cfg(test)]
 /// §7.3.5 — coding context `c_q` for quad `q` from neighbouring
 /// significance.
 ///
@@ -720,6 +725,7 @@ pub(crate) fn quad_context(grid: &HtGrid, qx: usize, qy: usize) -> u8 {
     }
 }
 
+#[cfg(test)]
 /// §7.3.7 — exponent predictor κ_q for quad `q`.
 ///
 /// First quad row: κ_q = 1. Otherwise κ_q is derived from the maximum
@@ -859,6 +865,7 @@ fn decode_sig_emb(
     decode_cxt_vlc(vlc, cq, first_line_pair)
 }
 
+#[cfg(test)]
 /// Set σ_n for the four samples of quad `q` from its significance
 /// pattern ρ_q.
 #[inline]
@@ -1392,6 +1399,7 @@ fn decode_magref(
     Ok(())
 }
 
+#[cfg(test)]
 /// The 8-connected neighbours of `(x, y)` inside a `w × h` block.
 pub(crate) fn neighbours8(
     x: usize,
@@ -1415,6 +1423,7 @@ pub(crate) fn neighbours8(
     out.into_iter()
 }
 
+#[cfg(test)]
 /// Whether neighbour `(nx, ny)` precedes `(x, y)` in the stripe-oriented
 /// (column-major within a 4-row stripe) scan — the scan-causal subset of
 /// §7.4.

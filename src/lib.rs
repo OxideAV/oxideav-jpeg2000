@@ -93,6 +93,7 @@ pub(crate) mod ht_tables;
 // internal — exposed for tests/fuzz; not part of the stable API
 #[doc(hidden)]
 pub mod htenc;
+pub(crate) mod htenc_block;
 pub mod image;
 pub mod jp2;
 // internal — exposed for tests/fuzz; not part of the stable API

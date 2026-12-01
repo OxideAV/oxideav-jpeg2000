@@ -2561,26 +2561,29 @@ fn encode_core(
         let (plane, mb) = (job.plane, job.mb);
         let mut ht_bits = 0u32;
         let mut targets = Vec::with_capacity(bw * bh);
+        let target = |s: i32, shift: u32| Coefficient {
+            magnitude: s.unsigned_abs() << shift,
+            sigma: false,
+            sign: s < 0,
+            already_refined: false,
+        };
         for v in job.cb.y0..job.cb.y1 {
-            for u in job.cb.x0..job.cb.x1 {
-                let s =
-                    plane.data[((v - plane.y0) as usize) * plane.width + (u - plane.x0) as usize];
-                let mut magnitude = s.unsigned_abs();
-                // §H.2.1: scale the masked (ROI)
-                // quantized coefficients up by 2^s so
-                // their bits sit above every
-                // background bit-plane.
-                if let Some(mp) = job.mask_plane
-                    && mp.data[((v - mp.y0) as usize) * mp.width + (u - mp.x0) as usize]
-                {
-                    magnitude <<= job.roi_shift;
+            let at = ((v - plane.y0) as usize) * plane.width + (job.cb.x0 - plane.x0) as usize;
+            let row = &plane.data[at..at + bw];
+            match job.mask_plane {
+                None => targets.extend(row.iter().map(|&s| target(s, 0))),
+                // §H.2.1: scale the masked (ROI) quantized
+                // coefficients up by 2^s so their bits sit above
+                // every background bit-plane.
+                Some(mp) => {
+                    let at = ((v - mp.y0) as usize) * mp.width + (job.cb.x0 - mp.x0) as usize;
+                    let masked = &mp.data[at..at + bw];
+                    targets.extend(
+                        row.iter()
+                            .zip(masked)
+                            .map(|(&s, &inside)| target(s, if inside { job.roi_shift } else { 0 })),
+                    );
                 }
-                targets.push(Coefficient {
-                    magnitude,
-                    sigma: false,
-                    sign: s < 0,
-                    already_refined: false,
-                });
             }
         }
         let enc = if params.high_throughput {
