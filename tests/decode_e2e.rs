@@ -3102,3 +3102,62 @@ fn magnitude_lane_overflow_budget_is_rejected() {
         Err(oxideav_jpeg2000::Error::NotImplemented)
     ));
 }
+
+// ---------------------------------------------------------------------
+// Codeword segments across quality layers (T.800 §B.10.7.2).
+//
+// Fixture provenance (black-box encoder, source = `gray_64x64_pattern`
+// written as an 8-bit PGX file):
+//   opj_compress -i gray64.pgx -o gray-64x64-bypass-3layers-53.j2k \
+//       -M 1 -r 8,3,1 -n 3 -b 32,32
+//   opj_compress -i gray64.pgx -o gray-64x64-termall-5layers-53.j2k \
+//       -M 4 -r 20,10,5,2,1 -n 3 -b 16,16
+// ---------------------------------------------------------------------
+
+const GRAY_BYPASS_LAYERS_53: &[u8] = include_bytes!("data/gray-64x64-bypass-3layers-53.j2k");
+const GRAY_TERMALL_LAYERS_53: &[u8] = include_bytes!("data/gray-64x64-termall-5layers-53.j2k");
+
+/// §D.6 bypass with quality layers: a layer may end between two
+/// terminated passes of Table D.9, so the codeword segment it cuts
+/// continues in the next layer's contribution ("from the start of the
+/// code-block's contribution in this packet to the end of coding pass
+/// n1"). Those bytes are one segment for the arithmetic decoder.
+#[test]
+fn gray_53_bypass_segments_continue_across_layers() {
+    let cs = parse_codestream(GRAY_BYPASS_LAYERS_53).expect("parse");
+    assert_eq!(cs.header.cod.layers, 3);
+    assert_eq!(cs.header.cod.code_block_style & 0x3F, 0x01, "bypass only");
+    let img = decode_j2k(GRAY_BYPASS_LAYERS_53).expect("decode");
+    assert_eq!((img.width, img.height), (64, 64));
+    assert_eq!(img.components[0].samples, gray_64x64_pattern());
+    // Every layer prefix decodes, and quality does not go down.
+    let full = gray_64x64_pattern();
+    let mut last = f64::INFINITY;
+    for layers in 1..=3u16 {
+        let img = decode_j2k_layers(GRAY_BYPASS_LAYERS_53, layers).expect("layer prefix");
+        let mse = img.components[0]
+            .samples
+            .iter()
+            .zip(&full)
+            .map(|(&a, &b)| f64::from(a - b).powi(2))
+            .sum::<f64>();
+        assert!(mse <= last, "layer {layers}");
+        last = mse;
+    }
+    assert_eq!(last, 0.0);
+}
+
+/// §D.4.2 termination on each coding pass with quality layers: a
+/// layer that adds a single pass to a code-block adds a codeword
+/// segment of its own, as every pass is.
+#[test]
+fn gray_53_termall_single_pass_contributions_are_segments() {
+    let cs = parse_codestream(GRAY_TERMALL_LAYERS_53).expect("parse");
+    assert_eq!(cs.header.cod.layers, 5);
+    assert_eq!(cs.header.cod.code_block_style & 0x3F, 0x04, "termall only");
+    let img = decode_j2k(GRAY_TERMALL_LAYERS_53).expect("decode");
+    assert_eq!(img.components[0].samples, gray_64x64_pattern());
+    for layers in 1..=5u16 {
+        decode_j2k_layers(GRAY_TERMALL_LAYERS_53, layers).expect("layer prefix");
+    }
+}

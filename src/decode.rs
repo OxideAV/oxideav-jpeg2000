@@ -2411,6 +2411,19 @@ fn decode_tile_from_plan(
                 if spans.len() != contrib.segment_lengths.len() {
                     return Err(Error::InvalidPacketHeader);
                 }
+                // §B.10.7.2: the first length runs "from the start of
+                // the code-block's contribution in this packet to the
+                // end of coding pass n1". When the previous packet's
+                // last pass was not a terminated one, that pass and
+                // this contribution's first passes are one codeword
+                // segment, begun there and continued here: its bytes
+                // join the segment already accumulated.
+                let mut continues = entry.bypass_cursor > 0
+                    && !entry.segments.is_empty()
+                    && !crate::packet::bypass_pass_terminated(
+                        entry.bypass_cursor - 1,
+                        termination_on_each_coding_pass,
+                    );
                 entry.bypass_cursor = entry
                     .bypass_cursor
                     .checked_add(contrib.coding_passes)
@@ -2419,18 +2432,30 @@ fn decode_tile_from_plan(
                     let len = len as usize;
                     let end = seg_pos.checked_add(len).ok_or(Error::PacketHeaderOverrun)?;
                     let bytes = body.get(seg_pos..end).ok_or(Error::PacketHeaderOverrun)?;
-                    entry.segments.push(AccumSegment {
-                        bytes: bytes.to_vec(),
-                        passes: span_passes,
-                        is_raw,
-                        start_pass: 0,
-                    });
+                    match entry.segments.last_mut() {
+                        Some(open) if continues => {
+                            open.bytes.extend_from_slice(bytes);
+                            open.passes = open
+                                .passes
+                                .checked_add(span_passes)
+                                .ok_or(Error::InvalidPacketHeader)?;
+                        }
+                        _ => entry.segments.push(AccumSegment {
+                            bytes: bytes.to_vec(),
+                            passes: span_passes,
+                            is_raw,
+                            start_pass: 0,
+                        }),
+                    }
+                    continues = false;
                     seg_pos = end;
                 }
                 continue;
             }
             let num_segs = contrib.segment_lengths.len();
-            if num_segs <= 1 {
+            // (A contribution of one pass under §D.4.2 termination is a
+            // codeword segment of its own, like every other pass.)
+            if num_segs <= 1 && split != SegmentSplit::PerPass {
                 let len = contrib.segment_lengths.first().copied().unwrap_or(0) as usize;
                 let end = seg_pos.checked_add(len).ok_or(Error::PacketHeaderOverrun)?;
                 let bytes = body.get(seg_pos..end).ok_or(Error::PacketHeaderOverrun)?;
