@@ -139,11 +139,18 @@ pub(crate) fn reconstruct_ht_block_5x3(samples: &HtSamples, mb: u32, r: f64) -> 
     let cleanup_nb = samples.s_blk + 1;
     if samples.cleanup_only() && cleanup_nb >= mb {
         // Every bit-plane decoded by the cleanup pass: `Rqb = qb`, and
-        // `qb` is the magnitude itself.
-        samples.for_each(|bits, negative, _| {
-            let magnitude = bits as i32;
-            out.push(if negative { -magnitude } else { magnitude });
-        });
+        // `qb` is the magnitude itself. A row at a time, from the
+        // packed `μ | s` words.
+        for row in samples.cleanup_rows() {
+            out.extend(row.iter().map(|&packed| {
+                let magnitude = (packed & 0x7FFF_FFFF) as i32;
+                if packed >> 31 != 0 {
+                    -magnitude
+                } else {
+                    magnitude
+                }
+            }));
+        }
     } else if samples.cleanup_only() {
         let offset = offsets.get(mb - cleanup_nb);
         samples.for_each(|bits, negative, _| {
@@ -182,10 +189,23 @@ pub(crate) fn reconstruct_ht_block_9x7(
     let mb = quant.mb;
     if samples.cleanup_only() {
         let nb = samples.s_blk + 1;
+        let shift = mb.saturating_sub(nb).min(31);
         let offset = offsets.get(mb.saturating_sub(nb));
-        samples.for_each(|bits, negative, _| {
-            out.push(value(ht_qb(bits, negative, nb, mb), offset));
-        });
+        // Equation E-6 with no branch on the sample: `(|qb| + r·2^(Mb −
+        // Nb)) · Δb`, negated for a negative `qb`, zero for a zero one
+        // — the same operations on the same values as `value`.
+        for row in samples.cleanup_rows() {
+            out.extend(row.iter().map(|&packed| {
+                let magnitude = u64::from(packed & 0x7FFF_FFFF) << shift;
+                let positive = (magnitude as f64 + offset) * step;
+                let signed = if packed >> 31 != 0 {
+                    -positive
+                } else {
+                    positive
+                };
+                if magnitude != 0 { signed } else { 0.0 }
+            }));
+        }
     } else {
         samples.for_each(|bits, negative, nb| {
             out.push(value(

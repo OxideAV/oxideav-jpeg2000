@@ -1787,8 +1787,18 @@ fn ht_tier1_block(
         return Err(Error::InvalidPacketHeader);
     }
     let num_sets = avail.div_ceil(3) as usize;
-    let mut cleanup_seg: Vec<Vec<u8>> = vec![Vec::new(); num_sets];
-    let mut refine_seg: Vec<Vec<u8>> = vec![Vec::new(); num_sets];
+    // (Borrowed from the accumulated segment where a set's bytes came
+    // in one piece, which is the rule.)
+    use std::borrow::Cow;
+    fn append<'a>(to: &mut Cow<'a, [u8]>, bytes: &'a [u8]) {
+        if to.is_empty() {
+            *to = Cow::Borrowed(bytes);
+        } else if !bytes.is_empty() {
+            to.to_mut().extend_from_slice(bytes);
+        }
+    }
+    let mut cleanup_seg: Vec<Cow<'_, [u8]>> = vec![Cow::Borrowed(&[][..]); num_sets];
+    let mut refine_seg: Vec<Cow<'_, [u8]>> = vec![Cow::Borrowed(&[][..]); num_sets];
     for seg in &acc.segments {
         if seg.passes == 0 {
             continue;
@@ -1804,9 +1814,9 @@ fn ht_tier1_block(
         let rel = seg_last - p0;
         let set = (rel / 3) as usize;
         if rel % 3 == 0 {
-            cleanup_seg[set].extend_from_slice(&seg.bytes);
+            append(&mut cleanup_seg[set], &seg.bytes);
         } else {
-            refine_seg[set].extend_from_slice(&seg.bytes);
+            append(&mut refine_seg[set], &seg.bytes);
         }
     }
     // §B.3 validity: the first HT cleanup segment must be

@@ -1101,6 +1101,16 @@ impl HtSamples {
         }
     }
 
+    /// The packed `μ | s` words of the cleanup pass, one slice of
+    /// `width` samples per row.
+    pub(crate) fn cleanup_rows(&self) -> impl Iterator<Item = &[u32]> {
+        self.cleanup
+            .vals
+            .chunks_exact(self.cleanup.stride)
+            .take(self.height)
+            .map(|row| &row[..self.width])
+    }
+
     /// Whether every sample has `Nb = S_blk + 1` (no refinement pass
     /// was decoded).
     pub(crate) fn cleanup_only(&self) -> bool {
