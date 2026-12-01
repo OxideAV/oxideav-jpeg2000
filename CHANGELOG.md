@@ -16,6 +16,7 @@ All notable changes to `oxideav-jpeg2000` are recorded here.
 
 ### Fixed
 
+- Packet headers that end on a `0xFF` byte (T.800 §B.10.1: "The last byte in the packet header shall not be an 0xFF value (thus the single zero bit stuffed after a byte with 0xFF must be included even if the 0xFF would otherwise have been the last byte)"). The reader stopped at the `0xFF` and took the byte holding the stuffed bit for the first byte of packet data, so every following packet of the tile was misread (`malformed packet header`, or a `PLT` mismatch); the writer left that byte out, which other decoders then misread the same way. Both now follow the rule. Found with a black-box encoder's 640×480 RGB lossless stream (one packet header of 66 bytes ending `…FF 00`); pinned by `packet::tests::walk_reads_a_header_that_ends_on_ff` and `header_ending_on_ff_carries_its_stuffed_bit`.
 - HT SigProp pass under vertically causal context formation (`SPcod` / `SPcoc` bit 3, T.814 §7.4): the propagation neighbourhood of a sample now stops at the stripe boundary below it, as §7.4 defines it for that mode; it used to include the first row of the next stripe, so an HT code-block with a refinement segment in a causal tile-component decoded its SigProp bits against the wrong samples.
 
 ### Added

@@ -175,10 +175,21 @@ impl<'a> PacketBitReader<'a> {
     /// is padded to a whole number of bytes, so the bits between the
     /// last meaningful bit and the next byte boundary are discarded
     /// padding.
+    ///
+    /// The same paragraph forbids a packet header from ending on a
+    /// `0xFF` byte: "the single zero bit stuffed after a byte with 0xFF
+    /// must be included even if the 0xFF would otherwise have been the
+    /// last byte". So when the last header byte read is `0xFF`, the
+    /// byte that carries that stuffed bit (and nothing else) belongs to
+    /// the header too, and is consumed here.
     pub fn align_to_byte(&mut self) {
         if self.bits_left != 0 {
             self.bits_left = 0;
             self.cur = 0;
+        }
+        if self.prev_was_ff && self.next_byte < self.bytes.len() {
+            self.next_byte += 1;
+            self.prev_was_ff = false;
         }
     }
 }
@@ -2089,12 +2100,18 @@ impl PacketBitWriter {
 
     /// Pad the final partial byte with zero bits to the byte boundary
     /// (§B.10.1 — a packet header is a whole number of bytes) and return
-    /// the buffer. A trailing `0xFF` cannot arise from zero padding, so
-    /// the §B.10.1 "packet header shall not end with 0xFF" rule holds.
+    /// the buffer. "The last byte in the packet header shall not be an
+    /// 0xFF value (thus the single zero bit stuffed after a byte with
+    /// 0xFF must be included even if the 0xFF would otherwise have been
+    /// the last byte)": a header whose bits end exactly on a `0xFF`
+    /// byte gets one more byte, holding that stuffed bit and padding.
     pub fn finish(mut self) -> Vec<u8> {
         if self.bits_used > 0 {
             self.cur <<= 8 - self.bits_used;
             self.out.push(self.cur);
+        }
+        if self.out.last() == Some(&0xFF) {
+            self.out.push(0);
         }
         self.out
     }
@@ -3599,6 +3616,101 @@ mod tests {
         )
         .unwrap_err();
         assert!(matches!(err, Error::PacketHeaderOverrun));
+    }
+
+    /// A whole packet header that happens to end on `0xFF`: the walk
+    /// counts the byte with the stuffed bit as header, so the packet's
+    /// data — and the next packet — start one byte later.
+    #[test]
+    fn walk_reads_a_header_that_ends_on_ff() {
+        let geom = SubBandGeometry {
+            width: 1,
+            height: 1,
+        };
+        // Search the segment length for a header whose last bits fill a
+        // byte with ones.
+        let plan = |len: u32| CodeBlockPlan {
+            included: true,
+            zero_bit_planes: 0,
+            coding_passes: 1,
+            segments: vec![(1, len)],
+            mixed_ht: false,
+        };
+        let (len, header) = (1u32..1 << 16)
+            .find_map(|len| {
+                let mut enc = PrecinctEncoderState::new(&[(geom, vec![0u32], vec![0u32])]);
+                let header = encode_packet_header(&mut enc, 0, &[plan(len)]);
+                header.ends_with(&[0xFF, 0x00]).then_some((len, header))
+            })
+            .expect("some length ends the header on 0xFF");
+        // Two packets of the same precinct: the second adds one pass.
+        let mut enc = PrecinctEncoderState::new(&[(geom, vec![0u32], vec![0u32])]);
+        let first = encode_packet_header(&mut enc, 0, &[plan(len)]);
+        assert_eq!(first, header);
+        let second = encode_packet_header(&mut enc, 1, &[plan(3)]);
+        let mut body = first.clone();
+        body.extend(std::iter::repeat_n(0x55u8, len as usize));
+        body.extend_from_slice(&second);
+        body.extend_from_slice(&[0x55; 3]);
+        let packets: Vec<(usize, PacketGeometry, SegmentSplit)> = (0..2u16)
+            .map(|layer| {
+                (
+                    0usize,
+                    PacketGeometry {
+                        sub_bands: vec![geom],
+                        layer,
+                    },
+                    SegmentSplit::Single,
+                )
+            })
+            .collect();
+        let walked = walk_packet_headers(&body, &packets, SopEphMode::None).unwrap();
+        assert_eq!(walked.len(), 2);
+        assert_eq!(walked[0].bytes_consumed, first.len());
+        assert_eq!(walked[0].total_body_bytes(), u64::from(len));
+        assert_eq!(walked[1].bytes_consumed, second.len());
+        assert_eq!(walked[1].total_body_bytes(), 3);
+    }
+
+    /// §B.10.1: "The last byte in the packet header shall not be an
+    /// 0xFF value (thus the single zero bit stuffed after a byte with
+    /// 0xFF must be included even if the 0xFF would otherwise have been
+    /// the last byte)." The writer appends that byte and the reader
+    /// takes it as part of the header.
+    #[test]
+    fn header_ending_on_ff_carries_its_stuffed_bit() {
+        // Eight one bits end the header on 0xFF.
+        let mut writer = PacketBitWriter::new();
+        writer.write_bits(0xFF, 8);
+        assert_eq!(writer.finish(), [0xFF, 0x00]);
+        // A header that ends mid-byte, or on another value, is as it was.
+        let mut writer = PacketBitWriter::new();
+        writer.write_bits(0xFF, 8);
+        writer.write_bit(1);
+        assert_eq!(writer.finish(), [0xFF, 0x40]);
+        let mut writer = PacketBitWriter::new();
+        writer.write_bits(0xFE, 8);
+        assert_eq!(writer.finish(), [0xFE]);
+
+        // The reader: eight bits read, then alignment consumes the
+        // stuffing byte, so the packet data starts at offset 2.
+        let bytes = [0xFFu8, 0x00, 0x12];
+        let mut reader = PacketBitReader::new(&bytes);
+        assert_eq!(reader.read_bits(8).unwrap(), 0xFF);
+        reader.align_to_byte();
+        assert_eq!(reader.bytes_consumed(), 2);
+        // Mid-byte after 0xFF: the byte in progress is the last one.
+        let bytes = [0xFFu8, 0x40, 0x12];
+        let mut reader = PacketBitReader::new(&bytes);
+        assert_eq!(reader.read_bits(9).unwrap(), 0x1FF);
+        reader.align_to_byte();
+        assert_eq!(reader.bytes_consumed(), 2);
+        // No 0xFF: nothing extra.
+        let bytes = [0xFEu8, 0x12];
+        let mut reader = PacketBitReader::new(&bytes);
+        assert_eq!(reader.read_bits(8).unwrap(), 0xFE);
+        reader.align_to_byte();
+        assert_eq!(reader.bytes_consumed(), 1);
     }
 
     #[test]
