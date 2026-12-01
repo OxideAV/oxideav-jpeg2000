@@ -4,6 +4,43 @@ All notable changes to `oxideav-jpeg2000` are recorded here.
 
 ## [Unreleased]
 
+## [0.0.20](https://github.com/OxideAV/oxideav-jpeg2000/compare/v0.0.19...v0.0.20) - 2026-12-01
+
+### Other
+
+- interoperability matrix, HT coder before / after, thread scaling, peak memory at 12 MP and 50 MP; perf_suite HT 12 MP and 50 MP cases
+- HT reconstruction row-wise from the packed words, no branch per sample; HT set bytes borrowed
+- Truncated tiles decode from the packets that are whole (T.800 B.11)
+- Codeword segments across quality layers: bypass segments continue, a single terminated pass is its own segment (T.800 B.10.7.2)
+- Packet headers ending on 0xFF carry the stuffed bit's byte (T.800 B.10.1), reading and writing
+- HTJ2K block encoder on packed words: row-wise quad set-up, compile-time Annex C choice table, word-wide stream writers
+- HTJ2K block decoder on packed words: one-read CxtVLC and U-VLC tables, inline window refills, direct reconstruction
+- was_newly_significant after an encoder cleanup pass
+- single-worker breakdown, 12 MP cases, block coder before / after
+- Block reconstruction: one Equation E-6 / E-8 case per block when its samples share Nb
+- HTJ2K block decoder: 64-bit windows for the MagSgn and VLC streams, look-ahead CxtVLC match
+- Tier-1 block coder on stripe-column words: one load per column, mask-driven passes, queued refinement
+- MQ coder: 64-bit code register with read-ahead refill, registers by value through the byte path
+- Colour Specification boxes of an unknown method are ignored entirely
+- MQ coder: one-word contexts carrying Qe, stepped through whole next-context words
+- JP2 header on the contract API: Resolution box in and out, premultiplied opacity undone
+- keep the staged metadata payloads byte-exact on every checkout
+- JP2 uuid metadata: Exif + XMP read and write, XML / UUID Info boxes, framework blobs
+- Pointer-marker validation: zero-length packets on tile-part boundaries (PLT / PLM with PPM / PPT)
+- 2D_INTERLEAVE against the per-sample lattice definition, every parity, threaded and not
+- Fuzzing builds fan out regardless of work size
+- final measured table (tiled case added)
+- Tile-level concurrency in both directions, work-size gates, bounded in-order hand-back
+- MQ inner step: read the Table C.2 row as one packed word
+- Fan-out helpers: tolerate refused threads, cap workers, let the caller take runs
+- Scale the wavelet fan-out with the lattice size
+- the depth-level decode under DecodeOptions (limits, strict, reduce, layers, threads)
+- Keep encoder block coefficients inside their jobs; measured table in the README
+- PLM (T.800 A.7.2): emit and cross-validate main-header packet lengths
+- Rate control without re-encoding, concurrent encoder front end, plane hand-over in the decoder
+- In-place lattice DWT with strip fan-out, single-selection MQ coder, packed-state forward passes
+- Thread budget for Tier-1 (both directions), HTJ2K CxtVLC table lookups, perf suite
+
 ### Performance
 
 - HTJ2K block decoder (T.814 clause 7) rebuilt on packed words (`ht_block`). Cleanup pass: a CxtVLC codeword is one read of a 1024-entry table that carries its length and the whole `(ρ, u_off, ε̄ᵏ, ε̄¹)` tuple; the U-VLC prefixes of a quad pair are one read of a 256-entry table and the suffixes / extensions shifts of the VLC window; the MagSgn and VLC windows are topped up inline, eight bytes at a time where no stuffing bit can occur, and the four MagSgn values of a quad are taken without a per-value availability test; the only state carried between quad rows is the exponent of the bottom sample row (one 32-bit load gives a quad its four neighbours, and their significance); errors are flagged and tested once per quad row. Refinement passes: σ, `r`, `z` and the SigProp signs are one nibble per stripe column, the propagation neighbourhood of a column three six-bit words. The decoded samples go to Equation E-6 / E-8 directly as packed `μ | s` words — no `CodeBlock`, no per-sample `Coefficient` — unless an `RGN` is in force. One worker, cycle counter, RGB8 1024²: lossless 203 → 74 M cycles, lossy 9-7 257 → 129 M. Decoded samples identical over the conformance corpus, fixtures, fuzz corpus and the perf suite.
