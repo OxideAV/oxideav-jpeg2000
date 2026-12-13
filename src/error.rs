@@ -2,7 +2,7 @@
 //! [`Error`].
 //!
 //! The standalone (no `oxideav-core`) API returns this type everywhere;
-//! with the `registry` feature, [`crate::registry`] adds the
+//! with the `registry` feature, `crate::registry` adds the
 //! `From<Jpeg2000Error> for oxideav_core::Error` mapping so the
 //! framework `Decoder` / `Encoder` stay thin adapters.
 

@@ -11,7 +11,7 @@
 //! semantics, and [`crate::encode::encode_j2k`] /
 //! [`crate::jp2::write_jp2`] on the way out — plus the component-set →
 //! layout derivation documented on [`crate::image`]. The framework
-//! `Decoder` / `Encoder` in [`crate::registry`] call these same
+//! `Decoder` / `Encoder` in `crate::registry` call these same
 //! functions.
 
 use std::io::{Read, Write};

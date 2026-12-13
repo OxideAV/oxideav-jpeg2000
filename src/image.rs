@@ -68,7 +68,7 @@ use crate::error::{Error, Jpeg2000Error};
 
 /// Pixel layouts the standalone `oxideav-jpeg2000` API produces and
 /// accepts. Variant names mirror `oxideav_core::PixelFormat` exactly,
-/// so the [`crate::registry`] conversion is a 1:1 match.
+/// so the `crate::registry` conversion is a 1:1 match.
 ///
 /// Packed layouts have one plane; the `Yuv*` / `Yuva*` layouts have one
 /// plane per component (Y, Cb, Cr[, A]). Deep (`*16Le`, `*10Le`,

@@ -37,9 +37,9 @@
 //! any `SIZ` sub-sampling, `COC` / `QCC` overrides, ROI, POC, tile-part
 //! splits, packed headers) and [`jp2::write_jp2`].
 //!
-//! With the default `registry` feature, [`register`] installs the
+//! With the default `registry` feature, `register` installs the
 //! framework `Decoder` / `Encoder` adapters (thin wrappers over
-//! [`decode_with`] / [`encode()`]) and [`registry`] bridges
+//! [`decode_with`] / [`encode()`]) and `registry` bridges
 //! [`Jpeg2000Image`] ⇄ `oxideav_core::VideoFrame`.
 //!
 //! ## Decode coverage
