@@ -1326,7 +1326,7 @@ fn lattice_span(origin: i32, len: usize) -> Result<(i32, i32), Error> {
 /// The lattice parity of an unsigned reference-grid / resolution-level
 /// origin, as the `i32` origin the 2-D filters take.
 ///
-/// Only the parity reaches the filters (see [`signal_span`]), so this is
+/// Only the parity reaches the filters (see `signal_span`), so this is
 /// an exact stand-in for a `u32` origin of any magnitude.
 #[inline]
 pub fn origin_parity(origin: u32) -> i32 {

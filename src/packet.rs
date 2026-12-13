@@ -1745,7 +1745,7 @@ pub enum SegmentSplit {
     /// placeholder passes): each HT cleanup pass is one codeword
     /// segment and each SigProp (+ MagRef) pair is one refinement
     /// segment, so the number of §B.10.7 lengths follows
-    /// [`ht_segment_spans`] (each widened by
+    /// `ht_segment_spans` (each widened by
     /// `⌊log2(passes in that segment)⌋` per Equation B-19). `P0` is
     /// pinned when the first HT cleanup pass appears (its segment
     /// length exceeds 1 while a placeholder run's is 0, §B.3).

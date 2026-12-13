@@ -768,7 +768,7 @@ fn position_packet_order(
 ///
 /// The `(y, x)` sweep is the spec's expository form; per the §B.12.1.3
 /// NOTE this implementation visits precinct corners directly (computed
-/// via [`ResolutionPrecinctLayout::ref_grid_x`] / `ref_grid_y`) ordered
+/// via `ResolutionPrecinctLayout::ref_grid_x` / `ref_grid_y`) ordered
 /// `resolution → y → x → component`, then emits all `L` layers per
 /// precinct. The result is identical to the literal `(y, x)` walk with
 /// the empty positions skipped.
@@ -898,7 +898,7 @@ pub fn cprl_packet_order(
 ///
 /// Construct one from a parsed [`PocProgression`] via [`PocVolume::from_poc`]
 /// (which interprets the spec's `CEpoc = 0 → 256/16 384` footnote — but
-/// note [`crate::lib::parse_poc`] already normalises that, so the conversion
+/// note `crate::lib::parse_poc` already normalises that, so the conversion
 /// is a straight copy when starting from a [`crate::Poc`] read out of the
 /// codestream). Direct field construction is supported for tests / tooling
 /// that builds volumes synthetically.

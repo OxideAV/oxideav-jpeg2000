@@ -768,7 +768,7 @@ pub enum InverseMctMode {
 /// "performed after the computation of the inverse multiple component
 /// transformation".
 ///
-/// This is the per-tile glue that sits between [`crate::dwt::idwt_5x3`]
+/// This is the per-tile glue that sits between `crate::dwt::idwt_5x3`
 /// (which returns one [`crate::dwt::Interleaved2D<i32>`] per
 /// component) and the caller's per-tile pixel buffer. The three
 /// component slices are operated on in place; on return they hold

@@ -2,14 +2,14 @@
 //!
 //! This module is the bridge between three other tier-2 submodules:
 //!
-//! * **[`crate::t1`]** has decoded a rectangular [`t1::CodeBlock`] per
+//! * **[`crate::t1`]** has decoded a rectangular `t1::CodeBlock` per
 //!   §D.3, leaving every coefficient with a positionally-weighted
 //!   magnitude and a sign.
 //! * **[`crate::geometry`]** has enumerated the precincts of one
 //!   resolution level into [`PrecinctCodeBlocks`] (one
 //!   [`PrecinctSubBand`] per sub-band, each carrying clipped sample
 //!   corners `(x0, y0, x1, y1)` on the sub-band domain per §B.7 / §B.9).
-//! * **[`crate::dequant`]** turns one tier-1 [`t1::Coefficient`] back into
+//! * **[`crate::dequant`]** turns one tier-1 `t1::Coefficient` back into
 //!   a reconstructed transform coefficient (Equation E-1 → E-6 / E-7 /
 //!   E-8).
 //!
@@ -24,7 +24,7 @@
 //! extend past the sub-band edge — only the coefficients inside the
 //! sub-band are coded" clause is already absorbed in
 //! [`PrecinctCodeBlock`]'s clipped `(x0, y0, x1, y1)`: the caller's
-//! [`t1::CodeBlock`] has exactly `(x1 - x0) × (y1 - y0)` real
+//! `t1::CodeBlock` has exactly `(x1 - x0) × (y1 - y0)` real
 //! coefficients. Scatter is therefore a direct copy into
 //! `[x0 - tbx0 .. x1 - tbx0, y0 - tby0 .. y1 - tby0)`.
 //!
