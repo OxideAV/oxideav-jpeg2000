@@ -57,7 +57,7 @@ default-features = false
 features = ["registry"]
 
 [dependencies.oxideav-core]
-version = "0.1"
+version = "0.3"
 
 [profile.release]
 debug = 1
