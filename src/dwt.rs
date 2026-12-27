@@ -476,6 +476,34 @@ pub(crate) fn interleave_2d<T: Copy + Default + Send + Sync>(
     j0: i32,
     threads: usize,
 ) -> Result<Interleaved2D<T>, Error> {
+    interleave_2d_rows(
+        ll, ll_dims, hl, hl_dims, lh, lh_dims, hh, hh_dims, i0, j0, threads, None,
+    )
+    .map(|(lattice, _)| lattice)
+}
+
+/// [`interleave_2d`], with the §F.3.4 row filter `line(low, high,
+/// parity)` applied on the way when one is given: each output row is
+/// filtered as the two band rows it is made of, before they are woven
+/// together, so the lattice is written once and the filter runs on
+/// contiguous samples. The flag returned says whether the rows were
+/// filtered — they are not when the band extents fit no single lattice,
+/// in which case the caller filters the lattice it gets.
+#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+fn interleave_2d_rows<T: Copy + Default + Send + Sync>(
+    ll: &[T],
+    ll_dims: (usize, usize),
+    hl: &[T],
+    hl_dims: (usize, usize),
+    lh: &[T],
+    lh_dims: (usize, usize),
+    hh: &[T],
+    hh_dims: (usize, usize),
+    i0: i32,
+    j0: i32,
+    threads: usize,
+    line: Option<fn(&mut [T], &mut [T], usize)>,
+) -> Result<(Interleaved2D<T>, bool), Error> {
     let out_w = ll_dims.0 + hl_dims.0;
     let out_h = ll_dims.1 + lh_dims.1;
     validate_subband_grid(ll_dims, hl_dims, lh_dims, hh_dims)?;
@@ -522,14 +550,22 @@ pub(crate) fn interleave_2d<T: Copy + Default + Send + Sync>(
         place(hl, hl_dims, hi_x, lo_y);
         place(lh, lh_dims, lo_x, hi_y);
         place(hh, hh_dims, hi_x, hi_y);
-        return Ok(Interleaved2D {
-            data,
-            width: out_w,
-            height: out_h,
-        });
+        return Ok((
+            Interleaved2D {
+                data,
+                width: out_w,
+                height: out_h,
+            },
+            false,
+        ));
     }
     let budget = lattice_budget(threads, data.len());
     crate::parallel::for_each_run(budget, &mut data, out_w, |first_row, rows| {
+        // The two band rows of the row being filtered.
+        let mut bands = match line {
+            Some(_) => vec![T::default(); out_w],
+            None => Vec::new(),
+        };
         for (offset, row) in rows.chunks_mut(out_w).enumerate() {
             let y = first_row + offset;
             // Rows of low-pass vertical parity sit at lo_y, lo_y + 2, …
@@ -538,21 +574,30 @@ pub(crate) fn interleave_2d<T: Copy + Default + Send + Sync>(
             } else {
                 (lh, hh, y / 2)
             };
-            let low = &low[v * lo_w..(v + 1) * lo_w];
-            let high = &high[v * hi_w..(v + 1) * hi_w];
-            for (slot, &value) in row[lo_x..].iter_mut().step_by(2).zip(low) {
-                *slot = value;
+            let mut low = &low[v * lo_w..(v + 1) * lo_w];
+            let mut high = &high[v * hi_w..(v + 1) * hi_w];
+            if let Some(line) = line {
+                let (low_work, high_work) = bands.split_at_mut(lo_w);
+                low_work.copy_from_slice(low);
+                high_work.copy_from_slice(high);
+                line(low_work, high_work, lo_x);
+                (low, high) = (low_work, high_work);
             }
-            for (slot, &value) in row[hi_x..].iter_mut().step_by(2).zip(high) {
-                *slot = value;
+            if lo_x == 0 {
+                merge_line(row, low, high);
+            } else {
+                merge_line(row, high, low);
             }
         }
     });
-    Ok(Interleaved2D {
-        data,
-        width: out_w,
-        height: out_h,
-    })
+    Ok((
+        Interleaved2D {
+            data,
+            width: out_w,
+            height: out_h,
+        },
+        line.is_some(),
+    ))
 }
 
 fn validate_subband_grid(
@@ -889,10 +934,28 @@ pub(crate) fn sr_2d_5x3_threaded(
     j0: i32,
     threads: usize,
 ) -> Result<Interleaved2D<i32>, Error> {
-    let mut a = interleave_2d(
-        ll, ll_dims, hl, hl_dims, lh, lh_dims, hh, hh_dims, i0, j0, threads,
+    let (mut a, filtered) = interleave_2d_rows(
+        ll,
+        ll_dims,
+        hl,
+        hl_dims,
+        lh,
+        lh_dims,
+        hh,
+        hh_dims,
+        i0,
+        j0,
+        threads,
+        Some(synthesize_line_5x3),
     )?;
-    hor_lift(&mut a, i0, threads, synthesize_line_5x3)?;
+    if filtered {
+        // The row filter's own validation of the lattice.
+        if a.width != 0 && a.height != 0 {
+            lattice_span(i0, a.width)?;
+        }
+    } else {
+        hor_lift(&mut a, i0, threads, synthesize_line_5x3)?;
+    }
     ver_lift(&mut a, j0, threads, synthesize_rows_5x3)?;
     Ok(a)
 }
@@ -913,10 +976,28 @@ pub(crate) fn sr_2d_9x7_threaded(
     j0: i32,
     threads: usize,
 ) -> Result<Interleaved2D<f64>, Error> {
-    let mut a = interleave_2d(
-        ll, ll_dims, hl, hl_dims, lh, lh_dims, hh, hh_dims, i0, j0, threads,
+    let (mut a, filtered) = interleave_2d_rows(
+        ll,
+        ll_dims,
+        hl,
+        hl_dims,
+        lh,
+        lh_dims,
+        hh,
+        hh_dims,
+        i0,
+        j0,
+        threads,
+        Some(synthesize_line_9x7),
     )?;
-    hor_lift(&mut a, i0, threads, synthesize_line_9x7)?;
+    if filtered {
+        // The row filter's own validation of the lattice.
+        if a.width != 0 && a.height != 0 {
+            lattice_span(i0, a.width)?;
+        }
+    } else {
+        hor_lift(&mut a, i0, threads, synthesize_line_9x7)?;
+    }
     ver_lift(&mut a, j0, threads, synthesize_rows_9x7)?;
     Ok(a)
 }
@@ -1009,24 +1090,84 @@ fn lattice_budget(threads: usize, samples: usize) -> usize {
         .max(1)
 }
 
-/// Apply `step(current, before, after)` to every second sample of
-/// `line` starting at `first` (0 or 1), reflecting at both ends.
-/// `line.len() ≥ 2`.
+/// One lifting step on a line held as its two bands: every sample of
+/// `target` becomes `step(current, before, after)`, its two neighbours
+/// on the line being samples of `other`, reflected at both ends.
+///
+/// `leads` says which band owns the first sample of the line: when
+/// `target` does, sample `n` of it lies between samples `n − 1` and `n`
+/// of `other`; otherwise between samples `n` and `n + 1`. The line has
+/// at least two samples, so neither band is empty, and the band that
+/// leads has as many samples as the other or one more.
+///
+/// With the bands apart the neighbours of consecutive samples are
+/// consecutive too: the body of the loop is three contiguous streams.
 #[inline(always)]
-fn lift_line<T: Copy>(line: &mut [T], first: usize, step: impl Fn(T, T, T) -> T) {
-    let len = line.len();
-    let mut k = first;
-    if k == 0 {
-        line[0] = step(line[0], line[1], line[1]);
-        k = 2;
+fn lift_split<T: Copy>(target: &mut [T], other: &[T], leads: bool, step: impl Fn(T, T, T) -> T) {
+    let (count, others) = (target.len(), other.len());
+    if leads {
+        // The first sample has no neighbour before it; the last one
+        // none after it when the line ends on this band.
+        target[0] = step(target[0], other[0], other[0]);
+        let inner = count.min(others);
+        for ((c, &a), &b) in target[1..inner]
+            .iter_mut()
+            .zip(&other[..inner - 1])
+            .zip(&other[1..inner])
+        {
+            *c = step(*c, a, b);
+        }
+        if count > others {
+            target[others] = step(target[others], other[others - 1], other[others - 1]);
+        }
+    } else {
+        // The last sample has no neighbour after it when the line ends
+        // on this band.
+        let inner = count.min(others - 1);
+        for ((c, &a), &b) in target[..inner]
+            .iter_mut()
+            .zip(&other[..inner])
+            .zip(&other[1..=inner])
+        {
+            *c = step(*c, a, b);
+        }
+        if count == others {
+            target[count - 1] = step(target[count - 1], other[count - 1], other[count - 1]);
+        }
     }
-    while k + 1 < len {
-        line[k] = step(line[k], line[k - 1], line[k + 1]);
-        k += 2;
+}
+
+/// Split `line` into its two bands: the samples at even offsets into
+/// `first`, those at odd offsets into `second`.
+#[inline(always)]
+fn split_line<T: Copy>(line: &[T], first: &mut [T], second: &mut [T]) {
+    let (pairs, rest) = line.as_chunks::<2>();
+    if let [last] = rest {
+        first[pairs.len()] = *last;
     }
-    if k < len {
-        line[k] = step(line[k], line[k - 1], line[k - 1]);
+    for ((pair, f), s) in pairs.iter().zip(first.iter_mut()).zip(second.iter_mut()) {
+        *f = pair[0];
+        *s = pair[1];
     }
+}
+
+/// The inverse of [`split_line`].
+#[inline(always)]
+fn merge_line<T: Copy>(line: &mut [T], first: &[T], second: &[T]) {
+    let (pairs, rest) = line.as_chunks_mut::<2>();
+    if let [last] = rest {
+        *last = first[pairs.len()];
+    }
+    for ((pair, &f), &s) in pairs.iter_mut().zip(first).zip(second) {
+        *pair = [f, s];
+    }
+}
+
+/// Number of low-pass samples on a line of `len` samples whose first
+/// sample has parity `p`.
+#[inline(always)]
+fn low_count(len: usize, p: usize) -> usize {
+    (len + 1 - p) / 2
 }
 
 /// Apply `step(current, above, below)` column-wise to every second row
@@ -1064,18 +1205,15 @@ fn map_rows<T: Copy>(rows: &mut [&mut [T]], first: usize, map: impl Fn(T) -> T) 
     }
 }
 
-/// Apply `map` to every second sample of `line` from `first`.
-#[inline(always)]
-fn map_line<T: Copy>(line: &mut [T], first: usize, map: impl Fn(T) -> T) {
-    for c in line.iter_mut().skip(first).step_by(2) {
-        *c = map(*c);
-    }
-}
-
 // The lifting steps, written once for both orientations. `p` is the
 // parity of the absolute index of the first sample: even-indexed
 // (low-pass) samples sit at relative offsets `p, p + 2, …`, odd-indexed
 // (high-pass) ones at `1 − p, 3 − p, …`.
+//
+// The row filters take a line as its two bands (`low`, `high`): that is
+// how the sub-bands arrive for synthesis and how they leave after
+// analysis, and each step is then a loop over contiguous samples. The
+// column filters take whole rows, which are contiguous as they are.
 
 /// Equation F-5: `X(2n) = Y(2n) − ⌊(Y(2n−1) + Y(2n+1) + 2) / 4⌋`.
 #[inline(always)]
@@ -1101,13 +1239,16 @@ fn even_analysis_5x3(c: i32, a: i32, b: i32) -> i32 {
     c.wrapping_add(a.wrapping_add(b).wrapping_add(2) >> 2)
 }
 
-fn synthesize_line_5x3(line: &mut [i32], p: usize) {
-    if let [only] = line {
-        *only = length_one_5x3(*only, p as i32);
-        return;
+fn synthesize_line_5x3(low: &mut [i32], high: &mut [i32], p: usize) {
+    match (low.len(), high.len()) {
+        (0, 0) => {}
+        (1, 0) => low[0] = length_one_5x3(low[0], p as i32),
+        (0, 1) => high[0] = length_one_5x3(high[0], p as i32),
+        _ => {
+            lift_split(low, high, p == 0, even_synthesis_5x3);
+            lift_split(high, low, p == 1, odd_synthesis_5x3);
+        }
     }
-    lift_line(line, p, even_synthesis_5x3);
-    lift_line(line, 1 - p, odd_synthesis_5x3);
 }
 
 fn synthesize_rows_5x3(rows: &mut [&mut [i32]], p: usize) {
@@ -1121,13 +1262,16 @@ fn synthesize_rows_5x3(rows: &mut [&mut [i32]], p: usize) {
     lift_rows(rows, 1 - p, odd_synthesis_5x3);
 }
 
-fn analyse_line_5x3(line: &mut [i32], p: usize) {
-    if let [only] = line {
-        *only = length_one_fwd_5x3(*only, p as i32);
-        return;
+fn analyse_line_5x3(low: &mut [i32], high: &mut [i32], p: usize) {
+    match (low.len(), high.len()) {
+        (0, 0) => {}
+        (1, 0) => low[0] = length_one_fwd_5x3(low[0], p as i32),
+        (0, 1) => high[0] = length_one_fwd_5x3(high[0], p as i32),
+        _ => {
+            lift_split(high, low, p == 1, odd_analysis_5x3);
+            lift_split(low, high, p == 0, even_analysis_5x3);
+        }
     }
-    lift_line(line, 1 - p, odd_analysis_5x3);
-    lift_line(line, p, even_analysis_5x3);
 }
 
 fn analyse_rows_5x3(rows: &mut [&mut [i32]], p: usize) {
@@ -1145,17 +1289,24 @@ fn analyse_rows_5x3(rows: &mut [&mut [i32]], p: usize) {
 // closure spells the arithmetic exactly as the 1-D procedures do, so
 // the floating-point results are the same bit for bit.
 
-fn synthesize_line_9x7(line: &mut [f64], p: usize) {
-    if let [only] = line {
-        *only = length_one_9x7(*only, p as i32);
-        return;
+fn synthesize_line_9x7(low: &mut [f64], high: &mut [f64], p: usize) {
+    match (low.len(), high.len()) {
+        (0, 0) => {}
+        (1, 0) => low[0] = length_one_9x7(low[0], p as i32),
+        (0, 1) => high[0] = length_one_9x7(high[0], p as i32),
+        _ => {
+            for c in low.iter_mut() {
+                *c *= K_9X7;
+            }
+            for c in high.iter_mut() {
+                *c *= 1.0 / K_9X7;
+            }
+            lift_split(low, high, p == 0, |c, a, b| c + -DELTA_9X7 * (a + b));
+            lift_split(high, low, p == 1, |c, a, b| c + -GAMMA_9X7 * (a + b));
+            lift_split(low, high, p == 0, |c, a, b| c + -BETA_9X7 * (a + b));
+            lift_split(high, low, p == 1, |c, a, b| c + -ALPHA_9X7 * (a + b));
+        }
     }
-    map_line(line, p, |c| K_9X7 * c);
-    map_line(line, 1 - p, |c| (1.0 / K_9X7) * c);
-    lift_line(line, p, |c, a, b| c + -DELTA_9X7 * (a + b));
-    lift_line(line, 1 - p, |c, a, b| c + -GAMMA_9X7 * (a + b));
-    lift_line(line, p, |c, a, b| c + -BETA_9X7 * (a + b));
-    lift_line(line, 1 - p, |c, a, b| c + -ALPHA_9X7 * (a + b));
 }
 
 fn synthesize_rows_9x7(rows: &mut [&mut [f64]], p: usize) {
@@ -1173,17 +1324,24 @@ fn synthesize_rows_9x7(rows: &mut [&mut [f64]], p: usize) {
     lift_rows(rows, 1 - p, |c, a, b| c + -ALPHA_9X7 * (a + b));
 }
 
-fn analyse_line_9x7(line: &mut [f64], p: usize) {
-    if let [only] = line {
-        *only = length_one_fwd_9x7(*only, p as i32);
-        return;
+fn analyse_line_9x7(low: &mut [f64], high: &mut [f64], p: usize) {
+    match (low.len(), high.len()) {
+        (0, 0) => {}
+        (1, 0) => low[0] = length_one_fwd_9x7(low[0], p as i32),
+        (0, 1) => high[0] = length_one_fwd_9x7(high[0], p as i32),
+        _ => {
+            lift_split(high, low, p == 1, |c, a, b| c + ALPHA_9X7 * (a + b));
+            lift_split(low, high, p == 0, |c, a, b| c + BETA_9X7 * (a + b));
+            lift_split(high, low, p == 1, |c, a, b| c + GAMMA_9X7 * (a + b));
+            lift_split(low, high, p == 0, |c, a, b| c + DELTA_9X7 * (a + b));
+            for c in high.iter_mut() {
+                *c *= K_9X7;
+            }
+            for c in low.iter_mut() {
+                *c /= K_9X7;
+            }
+        }
     }
-    lift_line(line, 1 - p, |c, a, b| c + ALPHA_9X7 * (a + b));
-    lift_line(line, p, |c, a, b| c + BETA_9X7 * (a + b));
-    lift_line(line, 1 - p, |c, a, b| c + GAMMA_9X7 * (a + b));
-    lift_line(line, p, |c, a, b| c + DELTA_9X7 * (a + b));
-    map_line(line, 1 - p, |c| K_9X7 * c);
-    map_line(line, p, |c| c / K_9X7);
 }
 
 fn analyse_rows_9x7(rows: &mut [&mut [f64]], p: usize) {
@@ -1212,13 +1370,14 @@ fn reject_empty_analysis(along: usize, across: usize, origin: i32) -> Result<(),
     Ok(())
 }
 
-/// Filter every row of `a` in place with `line(row, parity)`, rows
-/// shared out over up to `threads` workers.
-fn hor_lift<T: Send>(
+/// Filter every row of `a` in place with `line(low, high, parity)`,
+/// rows shared out over up to `threads` workers. A row is taken apart
+/// into its two bands, filtered, and put back.
+fn hor_lift<T: Copy + Default + Send>(
     a: &mut Interleaved2D<T>,
     i0: i32,
     threads: usize,
-    line: fn(&mut [T], usize),
+    line: fn(&mut [T], &mut [T], usize),
 ) -> Result<(), Error> {
     // §B.5 degenerate lattice (a deeper level of a tiny tile can be
     // empty on one axis): nothing to filter.
@@ -1228,10 +1387,21 @@ fn hor_lift<T: Send>(
     let (i0, _) = lattice_span(i0, a.width)?;
     let parity = i0 as usize;
     let width = a.width;
+    let lows = low_count(width, parity);
     let budget = lattice_budget(threads, a.data.len());
     crate::parallel::for_each_run(budget, &mut a.data, width, |_, rows| {
+        let mut bands = vec![T::default(); width];
+        let (low, high) = bands.split_at_mut(lows);
         for row in rows.chunks_mut(width) {
-            line(row, parity);
+            if parity == 0 {
+                split_line(row, low, high);
+                line(low, high, parity);
+                merge_line(row, low, high);
+            } else {
+                split_line(row, high, low);
+                line(low, high, parity);
+                merge_line(row, high, low);
+            }
         }
     });
     Ok(())
