@@ -482,9 +482,10 @@ pub(crate) fn interleave_2d<T: Copy + Default + Send + Sync>(
     .map(|(lattice, _)| lattice)
 }
 
-/// [`interleave_2d`], with the §F.3.4 row filter `line(low, high,
-/// parity)` applied on the way when one is given: each output row is
-/// filtered as the two band rows it is made of, before they are woven
+/// [`interleave_2d`], with the §F.3.4 row filter `line(low_in, high_in,
+/// low, high, parity)` applied on the way when one is given: each
+/// output row is filtered as the two band rows it is made of (read
+/// where they lie, filtered into a working row), before they are woven
 /// together, so the lattice is written once and the filter runs on
 /// contiguous samples. The flag returned says whether the rows were
 /// filtered — they are not when the band extents fit no single lattice,
@@ -502,7 +503,7 @@ fn interleave_2d_rows<T: Copy + Default + Send + Sync>(
     i0: i32,
     j0: i32,
     threads: usize,
-    line: Option<fn(&mut [T], &mut [T], usize)>,
+    line: Option<fn(&[T], &[T], &mut [T], &mut [T], usize)>,
 ) -> Result<(Interleaved2D<T>, bool), Error> {
     let out_w = ll_dims.0 + hl_dims.0;
     let out_h = ll_dims.1 + lh_dims.1;
@@ -578,9 +579,7 @@ fn interleave_2d_rows<T: Copy + Default + Send + Sync>(
             let mut high = &high[v * hi_w..(v + 1) * hi_w];
             if let Some(line) = line {
                 let (low_work, high_work) = bands.split_at_mut(lo_w);
-                low_work.copy_from_slice(low);
-                high_work.copy_from_slice(high);
-                line(low_work, high_work, lo_x);
+                line(low, high, low_work, high_work, lo_x);
                 (low, high) = (low_work, high_work);
             }
             if lo_x == 0 {
@@ -946,7 +945,7 @@ pub(crate) fn sr_2d_5x3_threaded(
         i0,
         j0,
         threads,
-        Some(synthesize_line_5x3),
+        Some(synthesize_bands_5x3),
     )?;
     if filtered {
         // The row filter's own validation of the lattice.
@@ -988,7 +987,7 @@ pub(crate) fn sr_2d_9x7_threaded(
         i0,
         j0,
         threads,
-        Some(synthesize_line_9x7),
+        Some(synthesize_bands_9x7),
     )?;
     if filtered {
         // The row filter's own validation of the lattice.
@@ -1205,6 +1204,48 @@ fn lift_split<T: Copy>(target: &mut [T], other: &[T], leads: bool, step: impl Fn
     }
 }
 
+/// [`lift_split`] reading the band it updates from `source` and writing
+/// it to `target` (same length): the first step of a filter can then
+/// take a band where it lies instead of from a working copy.
+#[inline(always)]
+fn lift_split_from<T: Copy>(
+    target: &mut [T],
+    source: &[T],
+    other: &[T],
+    leads: bool,
+    step: impl Fn(T, T, T) -> T,
+) {
+    let (count, others) = (target.len(), other.len());
+    if leads {
+        target[0] = step(source[0], other[0], other[0]);
+        let inner = count.min(others);
+        for (((c, &s), &a), &b) in target[1..inner]
+            .iter_mut()
+            .zip(&source[1..inner])
+            .zip(&other[..inner - 1])
+            .zip(&other[1..inner])
+        {
+            *c = step(s, a, b);
+        }
+        if count > others {
+            target[others] = step(source[others], other[others - 1], other[others - 1]);
+        }
+    } else {
+        let inner = count.min(others - 1);
+        for (((c, &s), &a), &b) in target[..inner]
+            .iter_mut()
+            .zip(&source[..inner])
+            .zip(&other[..inner])
+            .zip(&other[1..=inner])
+        {
+            *c = step(s, a, b);
+        }
+        if count == others {
+            target[count - 1] = step(source[count - 1], other[count - 1], other[count - 1]);
+        }
+    }
+}
+
 /// Split `line` into its two bands: the samples at even offsets into
 /// `first`, those at odd offsets into `second`.
 #[inline(always)]
@@ -1330,6 +1371,26 @@ fn synthesize_line_5x3(low: &mut [i32], high: &mut [i32], p: usize) {
     }
 }
 
+/// [`synthesize_line_5x3`] from the band rows `low_in` / `high_in` into
+/// `low` / `high` (same lengths).
+fn synthesize_bands_5x3(
+    low_in: &[i32],
+    high_in: &[i32],
+    low: &mut [i32],
+    high: &mut [i32],
+    p: usize,
+) {
+    match (low.len(), high.len()) {
+        (0, 0) => {}
+        (1, 0) => low[0] = length_one_5x3(low_in[0], p as i32),
+        (0, 1) => high[0] = length_one_5x3(high_in[0], p as i32),
+        _ => {
+            lift_split_from(low, low_in, high_in, p == 0, even_synthesis_5x3);
+            lift_split_from(high, high_in, low, p == 1, odd_synthesis_5x3);
+        }
+    }
+}
+
 fn synthesize_rows_5x3(rows: &mut [&mut [i32]], p: usize) {
     if let [only] = rows {
         for c in only.iter_mut() {
@@ -1391,6 +1452,34 @@ fn synthesize_line_9x7(low: &mut [f64], high: &mut [f64], p: usize) {
             }
             for c in high.iter_mut() {
                 *c *= 1.0 / K_9X7;
+            }
+            lift_split(low, high, p == 0, |c, a, b| c + -DELTA_9X7 * (a + b));
+            lift_split(high, low, p == 1, |c, a, b| c + -GAMMA_9X7 * (a + b));
+            lift_split(low, high, p == 0, |c, a, b| c + -BETA_9X7 * (a + b));
+            lift_split(high, low, p == 1, |c, a, b| c + -ALPHA_9X7 * (a + b));
+        }
+    }
+}
+
+/// [`synthesize_line_9x7`] from the band rows `low_in` / `high_in` into
+/// `low` / `high` (same lengths).
+fn synthesize_bands_9x7(
+    low_in: &[f64],
+    high_in: &[f64],
+    low: &mut [f64],
+    high: &mut [f64],
+    p: usize,
+) {
+    match (low.len(), high.len()) {
+        (0, 0) => {}
+        (1, 0) => low[0] = length_one_9x7(low_in[0], p as i32),
+        (0, 1) => high[0] = length_one_9x7(high_in[0], p as i32),
+        _ => {
+            for (c, &s) in low.iter_mut().zip(low_in) {
+                *c = K_9X7 * s;
+            }
+            for (c, &s) in high.iter_mut().zip(high_in) {
+                *c = (1.0 / K_9X7) * s;
             }
             lift_split(low, high, p == 0, |c, a, b| c + -DELTA_9X7 * (a + b));
             lift_split(high, low, p == 1, |c, a, b| c + -GAMMA_9X7 * (a + b));
