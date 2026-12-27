@@ -2562,7 +2562,12 @@ fn encode_core(
         let (bw, bh) = (job.cb.width() as usize, job.cb.height() as usize);
         let (plane, mb) = (job.plane, job.mb);
         let mut ht_bits = 0u32;
-        let mut targets = Vec::with_capacity(bw * bh);
+        // The block's coefficients: as the magnitude and sign arrays
+        // the HT coder takes, or as the Annex D coder's targets.
+        let samples = if params.high_throughput { 0 } else { bw * bh };
+        let mut targets = Vec::with_capacity(samples);
+        let mut mag: Vec<u32> = Vec::with_capacity(bw * bh - samples);
+        let mut sgn: Vec<bool> = Vec::with_capacity(bw * bh - samples);
         let target = |s: i32, shift: u32| Coefficient {
             magnitude: s.unsigned_abs() << shift,
             sigma: false,
@@ -2572,19 +2577,32 @@ fn encode_core(
         for v in job.cb.y0..job.cb.y1 {
             let at = ((v - plane.y0) as usize) * plane.width + (job.cb.x0 - plane.x0) as usize;
             let row = &plane.data[at..at + bw];
-            match job.mask_plane {
-                None => targets.extend(row.iter().map(|&s| target(s, 0))),
-                // §H.2.1: scale the masked (ROI) quantized
-                // coefficients up by 2^s so their bits sit above
-                // every background bit-plane.
-                Some(mp) => {
-                    let at = ((v - mp.y0) as usize) * mp.width + (job.cb.x0 - mp.x0) as usize;
-                    let masked = &mp.data[at..at + bw];
-                    targets.extend(
+            // §H.2.1: the masked (ROI) quantized coefficients are
+            // scaled up by 2^s so their bits sit above every
+            // background bit-plane.
+            let masked = job.mask_plane.map(|mp| {
+                let at = ((v - mp.y0) as usize) * mp.width + (job.cb.x0 - mp.x0) as usize;
+                &mp.data[at..at + bw]
+            });
+            let shift = |inside: bool| if inside { job.roi_shift } else { 0 };
+            match (params.high_throughput, masked) {
+                (false, None) => targets.extend(row.iter().map(|&s| target(s, 0))),
+                (false, Some(masked)) => targets.extend(
+                    row.iter()
+                        .zip(masked)
+                        .map(|(&s, &inside)| target(s, shift(inside))),
+                ),
+                (true, None) => {
+                    mag.extend(row.iter().map(|&s| s.unsigned_abs()));
+                    sgn.extend(row.iter().map(|&s| s < 0));
+                }
+                (true, Some(masked)) => {
+                    mag.extend(
                         row.iter()
                             .zip(masked)
-                            .map(|(&s, &inside)| target(s, if inside { job.roi_shift } else { 0 })),
+                            .map(|(&s, &inside)| s.unsigned_abs() << shift(inside)),
                     );
+                    sgn.extend(row.iter().map(|&s| s < 0));
                 }
             }
         }
@@ -2596,7 +2614,7 @@ fn encode_core(
             // P = Mb − 1 − β so the §7.6 positioning
             // lands the LSB at weight 2^0 (Nb =
             // S_blk + 1 + z_n).
-            let maxmag = targets.iter().map(|c| c.magnitude).max().unwrap_or(0);
+            let maxmag = mag.iter().copied().max().unwrap_or(0);
             if maxmag == 0 {
                 None
             } else {
@@ -2604,8 +2622,6 @@ fn encode_core(
                 if planes > mb {
                     return Err(Error::NotImplemented);
                 }
-                let mag: Vec<u32> = targets.iter().map(|c| c.magnitude).collect();
-                let sgn: Vec<bool> = targets.iter().map(|c| c.sign).collect();
                 if layer_count > 1 {
                     // T.814 MULTIHT: one §B.1 HT set
                     // per quality layer, each set one
@@ -2755,6 +2771,14 @@ fn encode_core(
         // The coefficients outlive the job only for the debug-build
         // cross-check of the rate-control termination tails.
         let kept = if rate_control && cfg!(debug_assertions) {
+            if params.high_throughput {
+                targets.extend(mag.iter().zip(&sgn).map(|(&magnitude, &sign)| Coefficient {
+                    magnitude,
+                    sigma: false,
+                    sign,
+                    already_refined: false,
+                }));
+            }
             targets
         } else {
             Vec::new()
