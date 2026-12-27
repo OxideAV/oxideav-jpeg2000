@@ -1027,6 +1027,74 @@ pub(crate) fn sd_2d_5x3_threaded(
     Ok(a)
 }
 
+/// One level of analysis output with every row held as its two bands:
+/// the first `lows` samples of a row are its low-pass samples, the
+/// rest its high-pass ones, both in band-column order. Rows are still
+/// in lattice order (low- and high-pass rows alternate from the parity
+/// of the vertical origin). What an encoder needs to cut the four
+/// sub-bands out row by row.
+pub(crate) struct BandRows<T> {
+    pub(crate) data: Vec<T>,
+    pub(crate) width: usize,
+    pub(crate) lows: usize,
+}
+
+/// [`sd_2d_5x3_threaded`], leaving each row as its two bands.
+pub(crate) fn sd_2d_5x3_band_rows(
+    samples: Vec<i32>,
+    width: usize,
+    height: usize,
+    i0: i32,
+    j0: i32,
+    threads: usize,
+) -> Result<BandRows<i32>, Error> {
+    if samples.len() != width * height {
+        return Err(Error::InvalidMarkerLength);
+    }
+    let mut a = Interleaved2D {
+        data: samples,
+        width,
+        height,
+    };
+    reject_empty_analysis(a.height, a.width, j0)?;
+    ver_lift(&mut a, j0, threads, analyse_rows_5x3)?;
+    reject_empty_analysis(a.width, a.height, i0)?;
+    let lows = hor_lift_rows(&mut a, i0, threads, analyse_line_5x3, false)?;
+    Ok(BandRows {
+        data: a.data,
+        width,
+        lows,
+    })
+}
+
+/// [`sd_2d_9x7_threaded`], leaving each row as its two bands.
+pub(crate) fn sd_2d_9x7_band_rows(
+    samples: Vec<f64>,
+    width: usize,
+    height: usize,
+    i0: i32,
+    j0: i32,
+    threads: usize,
+) -> Result<BandRows<f64>, Error> {
+    if samples.len() != width * height {
+        return Err(Error::InvalidMarkerLength);
+    }
+    let mut a = Interleaved2D {
+        data: samples,
+        width,
+        height,
+    };
+    reject_empty_analysis(a.height, a.width, j0)?;
+    ver_lift(&mut a, j0, threads, analyse_rows_9x7)?;
+    reject_empty_analysis(a.width, a.height, i0)?;
+    let lows = hor_lift_rows(&mut a, i0, threads, analyse_line_9x7, false)?;
+    Ok(BandRows {
+        data: a.data,
+        width,
+        lows,
+    })
+}
+
 /// [`sd_2d_9x7`] under a worker budget (identical output at every
 /// budget).
 pub(crate) fn sd_2d_9x7_threaded(
@@ -1420,10 +1488,24 @@ fn hor_lift<T: Copy + Default + Send>(
     threads: usize,
     line: fn(&mut [T], &mut [T], usize),
 ) -> Result<(), Error> {
+    hor_lift_rows(a, i0, threads, line, true).map(|_| ())
+}
+
+/// [`hor_lift`]; with `weave` unset each filtered row is left as its
+/// two bands — the low-pass samples, then the high-pass ones — instead
+/// of being put back on the lattice. Returns the number of low-pass
+/// samples per row.
+fn hor_lift_rows<T: Copy + Default + Send>(
+    a: &mut Interleaved2D<T>,
+    i0: i32,
+    threads: usize,
+    line: fn(&mut [T], &mut [T], usize),
+    weave: bool,
+) -> Result<usize, Error> {
     // §B.5 degenerate lattice (a deeper level of a tiny tile can be
     // empty on one axis): nothing to filter.
     if a.width == 0 || a.height == 0 {
-        return Ok(());
+        return Ok(0);
     }
     let (i0, _) = lattice_span(i0, a.width)?;
     let parity = i0 as usize;
@@ -1436,16 +1518,21 @@ fn hor_lift<T: Copy + Default + Send>(
         for row in rows.chunks_mut(width) {
             if parity == 0 {
                 split_line(row, low, high);
-                line(low, high, parity);
-                merge_line(row, low, high);
             } else {
                 split_line(row, high, low);
-                line(low, high, parity);
+            }
+            line(low, high, parity);
+            if !weave {
+                row[..lows].copy_from_slice(low);
+                row[lows..].copy_from_slice(high);
+            } else if parity == 0 {
+                merge_line(row, low, high);
+            } else {
                 merge_line(row, high, low);
             }
         }
     });
-    Ok(())
+    Ok(lows)
 }
 
 /// Filter every column of `a` in place with `rows(strip, parity)`,

@@ -50,7 +50,7 @@
 //! transform, §G.1.2 level shift, Annex E quantisation. Validation is
 //! a round-trip through this crate's own independently-written decoder.
 
-use crate::dwt::sd_2d_5x3_threaded;
+use crate::dwt::sd_2d_5x3_band_rows;
 use crate::geometry::{
     SubBandOrientation, derive_precinct_code_blocks, derive_precinct_partition,
     derive_resolution_levels, derive_tile_geometry, precinct_exponents_at,
@@ -160,47 +160,51 @@ impl SplitCorners {
 /// with **even absolute** coordinate belongs to the low-pass band at
 /// index `a / 2`, an odd one to the high-pass band at `(a − 1) / 2`.
 /// `map` converts (and, on the 9-7 path, quantises) each sample.
+///
+/// The analysis output comes with each row already held as its two
+/// bands ([`crate::dwt::BandRows`]), so a band row is a contiguous run
+/// of a lattice row.
 fn deinterleave_map<T: Copy>(
-    data: &[T],
-    w: usize,
+    rows: &crate::dwt::BandRows<T>,
     h: usize,
     x0: u32,
     y0: u32,
     want_ll: bool,
     map: impl Fn(T) -> i32,
 ) -> (BandPlane, BandPlane, BandPlane, BandPlane) {
+    let (data, w) = (&rows.data[..], rows.width);
     let c = split_corners(x0, y0, x0 + w as u32, y0 + h as u32);
     let (llw, hw) = ((c.lx1 - c.lx0) as usize, (c.hx1 - c.hx0) as usize);
     let (llh, hh) = ((c.ly1 - c.ly0) as usize, (c.hy1 - c.hy0) as usize);
+    debug_assert!(w == 0 || h == 0 || rows.lows == llw);
     let mut ll = vec![0i32; if want_ll { llw * llh } else { 0 }];
     let mut hl = vec![0i32; hw * llh];
     let mut lh = vec![0i32; llw * hh];
     let mut hhb = vec![0i32; hw * hh];
-    // Along each axis the lattice alternates low / high from the first
-    // even absolute coordinate, so lattice row `v` is band row `v / 2`
-    // and its low-pass (high-pass) samples are every second one from
-    // offset `x0 mod 2` (the complement), in band-column order.
-    let (lo_x, lo_y) = ((x0 & 1) as usize, (y0 & 1) as usize);
+    // The lattice rows alternate low / high from the first even
+    // absolute coordinate, so lattice row `v` is band row `v / 2`; its
+    // low-pass samples are the first `llw` of the row and its high-pass
+    // samples the rest, in band-column order.
+    let lo_y = (y0 & 1) as usize;
     if w > 0 {
         for (v, row) in data.chunks_exact(w).take(h).enumerate() {
             let r = v / 2;
             let low_row = v % 2 == lo_y;
-            let evens = row[lo_x..].iter().step_by(2);
-            let odds = row[1 - lo_x..].iter().step_by(2);
+            let (lows, highs) = row.split_at(llw);
             if low_row {
                 if want_ll {
-                    for (slot, &s) in ll[r * llw..(r + 1) * llw].iter_mut().zip(evens) {
+                    for (slot, &s) in ll[r * llw..(r + 1) * llw].iter_mut().zip(lows) {
                         *slot = map(s);
                     }
                 }
-                for (slot, &s) in hl[r * hw..(r + 1) * hw].iter_mut().zip(odds) {
+                for (slot, &s) in hl[r * hw..(r + 1) * hw].iter_mut().zip(highs) {
                     *slot = map(s);
                 }
             } else {
-                for (slot, &s) in lh[r * llw..(r + 1) * llw].iter_mut().zip(evens) {
+                for (slot, &s) in lh[r * llw..(r + 1) * llw].iter_mut().zip(lows) {
                     *slot = map(s);
                 }
-                for (slot, &s) in hhb[r * hw..(r + 1) * hw].iter_mut().zip(odds) {
+                for (slot, &s) in hhb[r * hw..(r + 1) * hw].iter_mut().zip(highs) {
                     *slot = map(s);
                 }
             }
@@ -254,7 +258,7 @@ fn forward_cascade(
             cur = c.plane(false, false, Vec::new());
             continue;
         }
-        let a = sd_2d_5x3_threaded(
+        let a = sd_2d_5x3_band_rows(
             cur.data,
             cur.width,
             cur.height,
@@ -263,8 +267,7 @@ fn forward_cascade(
             threads,
         )
         .expect("analysis dims match by construction");
-        let (ll, hl, lh, hh) =
-            deinterleave_map(&a.data, a.width, a.height, cur.x0, cur.y0, true, |s| s);
+        let (ll, hl, lh, hh) = deinterleave_map(&a, cur.height, cur.x0, cur.y0, true, |s| s);
         high.push([hl, lh, hh]);
         cur = ll;
     }
@@ -332,7 +335,7 @@ fn forward_cascade_9x7(
             };
             continue;
         }
-        let a = crate::dwt::sd_2d_9x7_threaded(
+        let a = crate::dwt::sd_2d_9x7_band_rows(
             cur.data,
             cur.width,
             cur.height,
@@ -341,21 +344,20 @@ fn forward_cascade_9x7(
             threads,
         )
         .expect("analysis dims match by construction");
-        let (_, hl, lh, hh) =
-            deinterleave_map(&a.data, a.width, a.height, cur.x0, cur.y0, false, q);
+        let (_, hl, lh, hh) = deinterleave_map(&a, cur.height, cur.x0, cur.y0, false, q);
         // Real-valued LL for the next level (even absolute lattice
-        // sites on both axes).
+        // sites on both axes): the low-pass part of every low-pass row.
         let c = split_corners(
             cur.x0,
             cur.y0,
             cur.x0 + a.width as u32,
-            cur.y0 + a.height as u32,
+            cur.y0 + cur.height as u32,
         );
         let (llw, llh) = ((c.lx1 - c.lx0) as usize, (c.ly1 - c.ly0) as usize);
         let mut ll = Vec::with_capacity(llw * llh);
-        let (lo_x, lo_y) = ((cur.x0 & 1) as usize, (cur.y0 & 1) as usize);
+        let lo_y = (cur.y0 & 1) as usize;
         for row in a.data.chunks_exact(a.width).skip(lo_y).step_by(2) {
-            ll.extend(row[lo_x..].iter().step_by(2));
+            ll.extend_from_slice(&row[..llw]);
         }
         debug_assert_eq!(ll.len(), llw * llh);
         high.push([hl, lh, hh]);

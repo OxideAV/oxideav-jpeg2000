@@ -1041,14 +1041,42 @@ fn component_planes<T: Copy + Send>(
             let mut out = Vec::with_capacity(w * h);
             for y in 0..h {
                 let row = &p.data[y * p.stride..][..w * n * bps];
-                out.extend(
-                    row.chunks_exact(n * bps)
-                        .map(|pixel| read(&pixel[c * bps..(c + 1) * bps])),
-                );
+                // The pixel size as a constant where it is a usual one:
+                // the loop is then a fixed-stride gather.
+                match n * bps {
+                    1 => pixel_samples::<1, T>(row, c * bps, bps, &read, &mut out),
+                    2 => pixel_samples::<2, T>(row, c * bps, bps, &read, &mut out),
+                    3 => pixel_samples::<3, T>(row, c * bps, bps, &read, &mut out),
+                    4 => pixel_samples::<4, T>(row, c * bps, bps, &read, &mut out),
+                    6 => pixel_samples::<6, T>(row, c * bps, bps, &read, &mut out),
+                    8 => pixel_samples::<8, T>(row, c * bps, bps, &read, &mut out),
+                    size => out.extend(
+                        row.chunks_exact(size)
+                            .map(|pixel| read(&pixel[c * bps..(c + 1) * bps])),
+                    ),
+                }
             }
             out
         }
     })
+}
+
+/// Append to `out` one sample of every `P`-byte pixel of `row`: the
+/// `bps` bytes at `offset` in the pixel, decoded by `read`.
+#[inline(always)]
+fn pixel_samples<const P: usize, T>(
+    row: &[u8],
+    offset: usize,
+    bps: usize,
+    read: &impl Fn(&[u8]) -> T,
+    out: &mut Vec<T>,
+) {
+    let (pixels, _) = row.as_chunks::<P>();
+    out.extend(
+        pixels
+            .iter()
+            .map(|pixel| read(&pixel[offset..offset + bps])),
+    );
 }
 
 /// The JP2 Header description of an image: colour from
