@@ -945,7 +945,7 @@ pub fn reconstruct_tile_components_5x3_multi(
             return Err(Error::InvalidSamplePrecision);
         }
     }
-    match mode {
+    let done = match mode {
         InverseMctMode::Ict => {
             // ICT is the 9-7 irreversible / f32 path.
             return Err(Error::NotImplemented);
@@ -978,22 +978,37 @@ pub fn reconstruct_tile_components_5x3_multi(
             }
             // Split off the first three slices so the borrow checker
             // accepts three simultaneous &mut into the component
-            // collection.
+            // collection. The three share one descriptor, so the
+            // level shift and the clamp follow each Equation G-6..G-8
+            // result in the same turn of the loop: the planes are
+            // crossed once.
+            let range = SampleRange::of(&d0);
             let (head, _tail) = components.split_at_mut(3);
             if let [c0, c1, c2] = head {
-                inverse_rct(c0, c1, c2)?;
+                for ((s0, s1), s2) in c0.iter_mut().zip(c1.iter_mut()).zip(c2.iter_mut()) {
+                    let (y0, y1, y2) = (*s0, *s1, *s2);
+                    // As in `inverse_rct`.
+                    let i1 = y0.wrapping_sub(y2.wrapping_add(y1) >> 2);
+                    *s0 = range.finish(y2.wrapping_add(i1));
+                    *s1 = range.finish(i1);
+                    *s2 = range.finish(y1.wrapping_add(i1));
+                }
             }
+            3
         }
         InverseMctMode::None => {
             // Figure G.2 path — no MCT applied at any component count.
+            0
         }
-    }
+    };
     // Per-component inverse DC level shift (§G.1.2 Eq. G-2) +
-    // §G.1.2 NOTE dynamic-range clamp across every component, MCT'd or
-    // pass-through alike.
-    for (slice, d) in components.iter_mut().zip(descriptors.iter()) {
-        inverse_dc_level_shift(slice, d.precision_bits, d.is_signed)?;
-        clamp_to_dynamic_range(slice, d.precision_bits, d.is_signed)?;
+    // §G.1.2 NOTE dynamic-range clamp across every component the
+    // transform loop has not finished already.
+    for (slice, d) in components.iter_mut().zip(descriptors.iter()).skip(done) {
+        let range = SampleRange::of(d);
+        for s in slice.iter_mut() {
+            *s = range.finish(*s);
+        }
     }
     Ok(())
 }
@@ -1231,14 +1246,61 @@ pub fn reconstruct_tile_components_9x7(
 /// Caller guarantees `src.len() == dst.len()`.
 fn round_f32_into_i32(src: &[f32], dst: &mut [i32]) {
     for (s, o) in src.iter().zip(dst.iter_mut()) {
-        let r = s.round_ties_even();
-        *o = if r >= i32::MAX as f32 {
-            i32::MAX
-        } else if r <= i32::MIN as f32 {
-            i32::MIN
+        *o = round_f32_to_i32(*s);
+    }
+}
+
+/// One sample of [`round_f32_into_i32`].
+#[inline(always)]
+fn round_f32_to_i32(s: f32) -> i32 {
+    let r = s.round_ties_even();
+    if r >= i32::MAX as f32 {
+        i32::MAX
+    } else if r <= i32::MIN as f32 {
+        i32::MIN
+    } else {
+        r as i32
+    }
+}
+
+/// The §G.1.2 tail of a component as three numbers: the Equation G-2
+/// level shift (zero for a signed component) and the two ends of the
+/// dynamic range the NOTE clamps to — what [`inverse_dc_level_shift`]
+/// followed by [`clamp_to_dynamic_range`] apply. `precision_bits` is
+/// `1..=31` (validated by the callers).
+#[derive(Clone, Copy)]
+struct SampleRange {
+    shift: i32,
+    lo: i32,
+    hi: i32,
+}
+
+impl SampleRange {
+    fn of(d: &ComponentDescriptor) -> Self {
+        let half = 1_i32 << (d.precision_bits - 1);
+        if d.is_signed {
+            Self {
+                shift: 0,
+                lo: -half,
+                hi: half - 1,
+            }
         } else {
-            r as i32
-        };
+            Self {
+                shift: half,
+                lo: 0,
+                hi: if d.precision_bits == 31 {
+                    i32::MAX
+                } else {
+                    (1_i32 << d.precision_bits) - 1
+                },
+            }
+        }
+    }
+
+    /// Level shift, then clamp.
+    #[inline(always)]
+    fn finish(self, sample: i32) -> i32 {
+        sample.wrapping_add(self.shift).clamp(self.lo, self.hi)
     }
 }
 
@@ -1330,7 +1392,7 @@ pub fn reconstruct_tile_components_9x7_multi(
             return Err(Error::InvalidSamplePrecision);
         }
     }
-    match mode {
+    let done = match mode {
         InverseMctMode::Rct => {
             // RCT is the 5-3 reversible / i32 path.
             return Err(Error::NotImplemented);
@@ -1363,27 +1425,49 @@ pub fn reconstruct_tile_components_9x7_multi(
             }
             // Split off the first three slices so the borrow checker
             // accepts three simultaneous &mut into the component
-            // collection.
+            // collection. The three share one descriptor, so each
+            // Equation G-12..G-14 result is rounded, level-shifted and
+            // clamped in the same turn of the loop: the planes are
+            // crossed once.
+            let range = SampleRange::of(&d0);
             let (head, _tail) = components.split_at_mut(3);
-            if let [c0, c1, c2] = head {
-                inverse_ict(c0, c1, c2)?;
+            let (head_out, _tail_out) = outputs.split_at_mut(3);
+            if let ([c0, c1, c2], [o0, o1, o2]) = (head, head_out) {
+                let planes = c0.iter_mut().zip(c1.iter_mut()).zip(c2.iter_mut());
+                let integers = o0.iter_mut().zip(o1.iter_mut()).zip(o2.iter_mut());
+                for (((s0, s1), s2), ((t0, t1), t2)) in planes.zip(integers) {
+                    let (y0, y1, y2) = (*s0, *s1, *s2);
+                    // As in `inverse_ict`.
+                    let i0 = y0 + ICT_INV_Y2_TO_I0 * y2;
+                    let i1 = y0 - ICT_INV_Y1_TO_I1 * y1 - ICT_INV_Y2_TO_I1 * y2;
+                    let i2 = y0 + ICT_INV_Y1_TO_I2 * y1;
+                    (*s0, *s1, *s2) = (i0, i1, i2);
+                    *t0 = range.finish(round_f32_to_i32(i0));
+                    *t1 = range.finish(round_f32_to_i32(i1));
+                    *t2 = range.finish(round_f32_to_i32(i2));
+                }
             }
+            3
         }
         InverseMctMode::None => {
             // Figure G.2 path — no MCT applied at any component count.
+            0
         }
-    }
+    };
     // Per-component round-to-nearest-even integerisation + inverse DC
     // level shift (§G.1.2 Eq. G-2) + §G.1.2 NOTE dynamic-range clamp
-    // across every component, MCT'd or pass-through alike.
+    // across every component the transform loop has not finished
+    // already.
     for ((src, dst), d) in components
         .iter()
         .zip(outputs.iter_mut())
         .zip(descriptors.iter())
+        .skip(done)
     {
-        round_f32_into_i32(src, dst);
-        inverse_dc_level_shift(dst, d.precision_bits, d.is_signed)?;
-        clamp_to_dynamic_range(dst, d.precision_bits, d.is_signed)?;
+        let range = SampleRange::of(d);
+        for (s, o) in src.iter().zip(dst.iter_mut()) {
+            *o = range.finish(round_f32_to_i32(*s));
+        }
     }
     Ok(())
 }
