@@ -4,6 +4,19 @@ All notable changes to `oxideav-jpeg2000` are recorded here.
 
 ## [Unreleased]
 
+## [0.0.21](https://github.com/OxideAV/oxideav-jpeg2000/compare/v0.0.20...v0.0.21) - 2026-12-27
+
+### Other
+
+- Equivalence tests for the band-wise wavelet levels and the single-pass Annex G; perf_suite --reduce; notes and CHANGELOG
+- Row synthesis reads the band rows where they lie
+- HT encoder: a block's magnitudes and signs gathered straight from the sub-band plane
+- Analysis leaves each row as its two bands for the sub-band split; picture samples unpacked at a constant stride
+- Inverse component transform, rounding, level shift and clamp in one pass over the planes
+- Column filters in a rolling order: every row is finished within a few rows of being read
+- Row filters on the two bands of a line; synthesis filters the band rows before weaving them
+- the Annex D block coder on its own, per sample and per coded byte
+
 ### Performance
 
 One worker, fastest round, before → after (milliseconds; codestreams
