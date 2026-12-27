@@ -1170,35 +1170,46 @@ fn low_count(len: usize, p: usize) -> usize {
     (len + 1 - p) / 2
 }
 
-/// Apply `step(current, above, below)` column-wise to every second row
-/// of `rows` starting at `first` (0 or 1), reflecting at both ends.
-/// `rows.len() ≥ 2`.
+/// One lifting step on one row of a strip: `step(current, above,
+/// below)` column by column, reflecting at the first and the last row.
+/// A row index outside the strip is ignored. `rows.len() ≥ 2`.
+///
+/// The column filters call this in a rolling order: when the scan
+/// reaches a row, that row takes the first step, the row above it the
+/// second, and so on — each step finds its two neighbours exactly as a
+/// whole pass of the step before over the strip would have left them,
+/// so the arithmetic is that of the pass-by-pass procedure sample for
+/// sample, while every row is finished within a few rows of being
+/// first read.
 #[inline(always)]
-fn lift_rows<T: Copy>(rows: &mut [&mut [T]], first: usize, step: impl Fn(T, T, T) -> T) {
+fn lift_row<T: Copy>(rows: &mut [&mut [T]], r: isize, step: impl Fn(T, T, T) -> T) {
     let count = rows.len();
-    let mut r = first;
-    while r < count {
-        let (head, rest) = rows.split_at_mut(r);
-        let Some((current, tail)) = rest.split_first_mut() else {
-            break;
-        };
-        let above: &[T] = if r > 0 { &*head[r - 1] } else { &*tail[0] };
-        let below: &[T] = if r + 1 < count {
-            &*tail[0]
-        } else {
-            &*head[r - 1]
-        };
-        for ((c, &a), &b) in current.iter_mut().zip(above).zip(below) {
-            *c = step(*c, a, b);
-        }
-        r += 2;
+    let Ok(r) = usize::try_from(r) else {
+        return;
+    };
+    if r >= count {
+        return;
+    }
+    let (head, rest) = rows.split_at_mut(r);
+    let Some((current, tail)) = rest.split_first_mut() else {
+        return;
+    };
+    let above: &[T] = if r > 0 { &*head[r - 1] } else { &*tail[0] };
+    let below: &[T] = if r + 1 < count {
+        &*tail[0]
+    } else {
+        &*head[r - 1]
+    };
+    for ((c, &a), &b) in current.iter_mut().zip(above).zip(below) {
+        *c = step(*c, a, b);
     }
 }
 
-/// Apply `map` to every sample of every second row from `first`.
+/// Apply `map` to every sample of row `r` of a strip; a row index
+/// outside the strip is ignored.
 #[inline(always)]
-fn map_rows<T: Copy>(rows: &mut [&mut [T]], first: usize, map: impl Fn(T) -> T) {
-    for row in rows.iter_mut().skip(first).step_by(2) {
+fn map_row<T: Copy>(rows: &mut [&mut [T]], r: isize, map: impl Fn(T) -> T) {
+    if let Some(row) = usize::try_from(r).ok().and_then(|r| rows.get_mut(r)) {
         for c in row.iter_mut() {
             *c = map(*c);
         }
@@ -1258,8 +1269,14 @@ fn synthesize_rows_5x3(rows: &mut [&mut [i32]], p: usize) {
         }
         return;
     }
-    lift_rows(rows, p, even_synthesis_5x3);
-    lift_rows(rows, 1 - p, odd_synthesis_5x3);
+    // `front` runs over the low-pass rows, and one step past the end.
+    let end = rows.len() as isize;
+    let mut front = p as isize;
+    while front <= end {
+        lift_row(rows, front, even_synthesis_5x3);
+        lift_row(rows, front - 1, odd_synthesis_5x3);
+        front += 2;
+    }
 }
 
 fn analyse_line_5x3(low: &mut [i32], high: &mut [i32], p: usize) {
@@ -1281,8 +1298,14 @@ fn analyse_rows_5x3(rows: &mut [&mut [i32]], p: usize) {
         }
         return;
     }
-    lift_rows(rows, 1 - p, odd_analysis_5x3);
-    lift_rows(rows, p, even_analysis_5x3);
+    // `front` runs over the high-pass rows, and one step past the end.
+    let end = rows.len() as isize;
+    let mut front = 1 - p as isize;
+    while front <= end {
+        lift_row(rows, front, odd_analysis_5x3);
+        lift_row(rows, front - 1, even_analysis_5x3);
+        front += 2;
+    }
 }
 
 // §F.3.8.2 steps 1–6 (synthesis) and their reversal (analysis). Each
@@ -1316,12 +1339,21 @@ fn synthesize_rows_9x7(rows: &mut [&mut [f64]], p: usize) {
         }
         return;
     }
-    map_rows(rows, p, |c| K_9X7 * c);
-    map_rows(rows, 1 - p, |c| (1.0 / K_9X7) * c);
-    lift_rows(rows, p, |c, a, b| c + -DELTA_9X7 * (a + b));
-    lift_rows(rows, 1 - p, |c, a, b| c + -GAMMA_9X7 * (a + b));
-    lift_rows(rows, p, |c, a, b| c + -BETA_9X7 * (a + b));
-    lift_rows(rows, 1 - p, |c, a, b| c + -ALPHA_9X7 * (a + b));
+    // `front` runs over the low-pass rows and on past the end until
+    // the last row has taken its last step. A row is scaled (steps 1
+    // and 2) as the scan first reaches it.
+    let end = rows.len() as isize;
+    let mut front = p as isize;
+    map_row(rows, front - 1, |c| (1.0 / K_9X7) * c);
+    while front - 3 < end {
+        map_row(rows, front, |c| K_9X7 * c);
+        map_row(rows, front + 1, |c| (1.0 / K_9X7) * c);
+        lift_row(rows, front, |c, a, b| c + -DELTA_9X7 * (a + b));
+        lift_row(rows, front - 1, |c, a, b| c + -GAMMA_9X7 * (a + b));
+        lift_row(rows, front - 2, |c, a, b| c + -BETA_9X7 * (a + b));
+        lift_row(rows, front - 3, |c, a, b| c + -ALPHA_9X7 * (a + b));
+        front += 2;
+    }
 }
 
 fn analyse_line_9x7(low: &mut [f64], high: &mut [f64], p: usize) {
@@ -1351,12 +1383,21 @@ fn analyse_rows_9x7(rows: &mut [&mut [f64]], p: usize) {
         }
         return;
     }
-    lift_rows(rows, 1 - p, |c, a, b| c + ALPHA_9X7 * (a + b));
-    lift_rows(rows, p, |c, a, b| c + BETA_9X7 * (a + b));
-    lift_rows(rows, 1 - p, |c, a, b| c + GAMMA_9X7 * (a + b));
-    lift_rows(rows, p, |c, a, b| c + DELTA_9X7 * (a + b));
-    map_rows(rows, 1 - p, |c| K_9X7 * c);
-    map_rows(rows, p, |c| c / K_9X7);
+    // `front` runs over the high-pass rows and on past the end. A row
+    // is scaled once nothing reads it any more: a low-pass row after
+    // its own last step, a high-pass row after the last step of the
+    // row below it.
+    let end = rows.len() as isize;
+    let mut front = 1 - p as isize;
+    while front - 4 < end {
+        lift_row(rows, front, |c, a, b| c + ALPHA_9X7 * (a + b));
+        lift_row(rows, front - 1, |c, a, b| c + BETA_9X7 * (a + b));
+        lift_row(rows, front - 2, |c, a, b| c + GAMMA_9X7 * (a + b));
+        lift_row(rows, front - 3, |c, a, b| c + DELTA_9X7 * (a + b));
+        map_row(rows, front - 3, |c| c / K_9X7);
+        map_row(rows, front - 4, |c| K_9X7 * c);
+        front += 2;
+    }
 }
 
 /// The analysis filters have no empty signal to work on: a lattice
