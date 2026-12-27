@@ -1480,6 +1480,125 @@ pub fn reconstruct_tile_components_9x7_multi(
 mod tests {
     use super::*;
 
+    /// The single-pass forms of the two tile reconstructions against
+    /// the primitives they are made of, applied one after the other:
+    /// every component count, both transforms and none, signed and
+    /// unsigned, values far outside the dynamic range.
+    #[test]
+    fn single_pass_reconstruction_matches_the_primitives_in_sequence() {
+        let mut state = 0x0bad_5eedu32;
+        let mut next = move || {
+            state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            state
+        };
+        for round in 0..200 {
+            let count = 1 + (round % 5) as usize;
+            let len = 1 + (next() % 67) as usize;
+            let shared = ComponentDescriptor {
+                precision_bits: 1 + (next() % 31) as u8,
+                is_signed: next() & 1 == 1,
+            };
+            let descriptors: Vec<ComponentDescriptor> = (0..count)
+                .map(|c| {
+                    if c < 3 {
+                        shared
+                    } else {
+                        ComponentDescriptor {
+                            precision_bits: 1 + (next() % 31) as u8,
+                            is_signed: next() & 1 == 1,
+                        }
+                    }
+                })
+                .collect();
+            // Mostly in-range values, with full-range outliers.
+            let ints: Vec<Vec<i32>> = (0..count)
+                .map(|_| {
+                    (0..len)
+                        .map(|_| {
+                            let wide = next() as i32;
+                            if next() % 8 == 0 {
+                                wide
+                            } else {
+                                wide >> (32 - u32::from(shared.precision_bits))
+                            }
+                        })
+                        .collect()
+                })
+                .collect();
+            let reals: Vec<Vec<f32>> = ints
+                .iter()
+                .map(|plane| {
+                    plane
+                        .iter()
+                        .map(|&v| v as f32 * 1.0009 + (next() % 1000) as f32 / 1000.0)
+                        .collect()
+                })
+                .collect();
+            let modes_53: &[InverseMctMode] = if count >= 3 {
+                &[InverseMctMode::None, InverseMctMode::Rct]
+            } else {
+                &[InverseMctMode::None]
+            };
+            for &mode in modes_53 {
+                let mut got = ints.clone();
+                let mut refs: Vec<&mut [i32]> = got.iter_mut().map(|p| p.as_mut_slice()).collect();
+                reconstruct_tile_components_5x3_multi(&mut refs, &descriptors, mode).unwrap();
+                let mut want = ints.clone();
+                if mode == InverseMctMode::Rct {
+                    let (c0, rest) = want.split_at_mut(1);
+                    let (c1, c2) = rest.split_at_mut(1);
+                    inverse_rct(&mut c0[0], &mut c1[0], &mut c2[0]).unwrap();
+                }
+                for (plane, d) in want.iter_mut().zip(&descriptors) {
+                    inverse_dc_level_shift(plane, d.precision_bits, d.is_signed).unwrap();
+                    clamp_to_dynamic_range(plane, d.precision_bits, d.is_signed).unwrap();
+                }
+                assert_eq!(got, want, "5-3 round {round} {mode:?}");
+            }
+            let modes_97: &[InverseMctMode] = if count >= 3 {
+                &[InverseMctMode::None, InverseMctMode::Ict]
+            } else {
+                &[InverseMctMode::None]
+            };
+            for &mode in modes_97 {
+                let mut planes = reals.clone();
+                let mut got = vec![vec![0i32; len]; count];
+                {
+                    let mut refs: Vec<&mut [f32]> =
+                        planes.iter_mut().map(|p| p.as_mut_slice()).collect();
+                    let mut outs: Vec<&mut [i32]> =
+                        got.iter_mut().map(|p| p.as_mut_slice()).collect();
+                    reconstruct_tile_components_9x7_multi(&mut refs, &mut outs, &descriptors, mode)
+                        .unwrap();
+                }
+                let mut transformed = reals.clone();
+                if mode == InverseMctMode::Ict {
+                    let (c0, rest) = transformed.split_at_mut(1);
+                    let (c1, c2) = rest.split_at_mut(1);
+                    inverse_ict(&mut c0[0], &mut c1[0], &mut c2[0]).unwrap();
+                }
+                let bits = |planes: &[Vec<f32>]| -> Vec<Vec<u32>> {
+                    planes
+                        .iter()
+                        .map(|p| p.iter().map(|v| v.to_bits()).collect())
+                        .collect()
+                };
+                assert_eq!(
+                    bits(&planes),
+                    bits(&transformed),
+                    "9-7 planes, round {round} {mode:?}"
+                );
+                let mut want = vec![vec![0i32; len]; count];
+                for ((src, dst), d) in transformed.iter().zip(want.iter_mut()).zip(&descriptors) {
+                    round_f32_into_i32(src, dst);
+                    inverse_dc_level_shift(dst, d.precision_bits, d.is_signed).unwrap();
+                    clamp_to_dynamic_range(dst, d.precision_bits, d.is_signed).unwrap();
+                }
+                assert_eq!(got, want, "9-7 round {round} {mode:?}");
+            }
+        }
+    }
+
     /// Tabulated §G.2.1 worked example — `(R, G, B) = (200, 100, 50)`:
     ///
     /// * `Y0 = ⌊(200 + 200 + 50) / 4⌋ = ⌊450/4⌋ = 112`

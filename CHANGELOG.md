@@ -4,6 +4,41 @@ All notable changes to `oxideav-jpeg2000` are recorded here.
 
 ## [Unreleased]
 
+### Performance
+
+One worker, fastest round, before → after (milliseconds; codestreams
+and decoded samples bit-identical, lossy included):
+
+| case | encode | decode |
+|---|---|---|
+| RGB8 1024², lossless HTJ2K | 17.6 → 15.4 | 13.2 → 11.3 |
+| RGB8 1024², lossy 9-7 HTJ2K | 25.2 → 21.3 | 20.5 → 16.2 |
+| RGB8 12 MP, lossless HTJ2K | 227 → 201 | 169 → 151 |
+| RGB8 12 MP, lossy 9-7 HTJ2K | 330 → 282 | 281 → 223 |
+| RGB8 1024², lossy 9-7 | 131.5 → 126.8 | 115.0 → 110.8 |
+| RGB8 12 MP, lossy 9-7 | 1542 → 1471 | 1354 → 1301 |
+| RGB8 1024², lossless 5-3 | 97.0 → 96.0 | 85.2 → 82.5 |
+| RGB8 1024², lossless, 64 tiles | 102.3 → 100.0 | 88.6 → 87.2 |
+
+- Wavelet row filters work on the two bands of a line (contiguous
+  samples, vectorised); synthesis filters the band rows on the way
+  into the lattice, which is written once, and analysis hands each
+  row over as its two bands, so the sub-band split is contiguous.
+- Wavelet column filters run in a rolling order — a row is finished
+  within a few rows of being read — instead of one pass over the strip
+  per lifting step.
+- Inverse component transform, rounding, level shift and clamp in one
+  pass over the planes.
+- HTJ2K encoder: a block's magnitudes and signs are gathered straight
+  from the sub-band plane; picture samples are unpacked at a constant
+  stride.
+
+### Added
+
+- `examples/t1_bench.rs`: the Annex D block coder on its own
+  (nanoseconds per sample and per coded byte, three block depths).
+- `perf_suite --reduce N`: time the reduced-resolution decode.
+
 ## [0.0.20](https://github.com/OxideAV/oxideav-jpeg2000/compare/v0.0.19...v0.0.20) - 2026-12-13
 
 ### Other

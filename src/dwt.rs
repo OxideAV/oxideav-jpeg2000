@@ -2802,6 +2802,133 @@ mod tests {
         }
     }
 
+    /// The band-wise forms of a level — synthesis straight from the
+    /// four sub-bands, analysis that leaves each row as its two bands —
+    /// against the lattice filters the test above pins: weaving the
+    /// sub-bands and filtering rows then columns, and filtering columns
+    /// then rows and taking each row apart.
+    #[test]
+    fn band_wise_levels_match_the_lattice_filters_bit_for_bit() {
+        let shapes = [
+            (1, 1),
+            (1, 6),
+            (6, 1),
+            (2, 2),
+            (2, 3),
+            (3, 2),
+            (5, 4),
+            (9, 9),
+            (16, 7),
+            (31, 12),
+            (270, 9),
+            (9, 270),
+            (521, 67),
+        ];
+        for (shape_index, &(width, height)) in shapes.iter().enumerate() {
+            for (i0, j0) in [(0, 0), (1, 0), (0, 1), (1, 1), (6, 7)] {
+                let ints = lattice_noise(width * height, 91 + shape_index as u32);
+                let reals: Vec<f64> = ints.iter().map(|&v| f64::from(v) * 1.37 - 0.25).collect();
+                let (px, py) = ((i0 & 1) as usize, (j0 & 1) as usize);
+                let (lows_x, lows_y) = (low_count(width, px), low_count(height, py));
+                // The four sub-bands of a lattice, by the Equation
+                // F-3 sites.
+                fn bands<T: Copy>(
+                    data: &[T],
+                    width: usize,
+                    height: usize,
+                    px: usize,
+                    py: usize,
+                ) -> [Vec<T>; 4] {
+                    let pick = |x_low: bool, y_low: bool| {
+                        let mut band = Vec::new();
+                        for y in (0..height).filter(|y| (y % 2 == py) == y_low) {
+                            for x in (0..width).filter(|x| (x % 2 == px) == x_low) {
+                                band.push(data[y * width + x]);
+                            }
+                        }
+                        band
+                    };
+                    [
+                        pick(true, true),
+                        pick(false, true),
+                        pick(true, false),
+                        pick(false, false),
+                    ]
+                }
+                let dims = [
+                    (lows_x, lows_y),
+                    (width - lows_x, lows_y),
+                    (lows_x, height - lows_y),
+                    (width - lows_x, height - lows_y),
+                ];
+                for threads in [1, 3] {
+                    let context = format!("{width}x{height} origin ({i0}, {j0}) threads {threads}");
+
+                    // Synthesis.
+                    let [ll, hl, lh, hh] = bands(&ints, width, height, px, py);
+                    let got = sr_2d_5x3_threaded(
+                        &ll, dims[0], &hl, dims[1], &lh, dims[2], &hh, dims[3], i0, j0, threads,
+                    )
+                    .unwrap();
+                    let mut want = Interleaved2D {
+                        data: ints.clone(),
+                        width,
+                        height,
+                    };
+                    hor_lift(&mut want, i0, 1, synthesize_line_5x3).unwrap();
+                    ver_lift(&mut want, j0, 1, synthesize_rows_5x3).unwrap();
+                    assert_eq!(got.data, want.data, "5-3 synthesis {context}");
+
+                    let [ll, hl, lh, hh] = bands(&reals, width, height, px, py);
+                    let got = sr_2d_9x7_threaded(
+                        &ll, dims[0], &hl, dims[1], &lh, dims[2], &hh, dims[3], i0, j0, threads,
+                    )
+                    .unwrap();
+                    let mut want = Interleaved2D {
+                        data: reals.clone(),
+                        width,
+                        height,
+                    };
+                    hor_lift(&mut want, i0, 1, synthesize_line_9x7).unwrap();
+                    ver_lift(&mut want, j0, 1, synthesize_rows_9x7).unwrap();
+                    let bits = |values: &[f64]| -> Vec<u64> {
+                        values.iter().map(|v| v.to_bits()).collect()
+                    };
+                    assert_eq!(bits(&got.data), bits(&want.data), "9-7 synthesis {context}");
+
+                    // Analysis: each row of the lattice result, low-pass
+                    // samples first.
+                    fn rows_as_bands<T: Copy>(data: &[T], width: usize, px: usize) -> Vec<T> {
+                        let mut out = Vec::with_capacity(data.len());
+                        for row in data.chunks_exact(width) {
+                            out.extend(row.iter().skip(px).step_by(2));
+                            out.extend(row.iter().skip(1 - px).step_by(2));
+                        }
+                        out
+                    }
+                    let got =
+                        sd_2d_5x3_band_rows(ints.clone(), width, height, i0, j0, threads).unwrap();
+                    let want = sd_2d_5x3_threaded(ints.clone(), width, height, i0, j0, 1).unwrap();
+                    assert_eq!((got.width, got.lows), (width, lows_x), "{context}");
+                    assert_eq!(
+                        got.data,
+                        rows_as_bands(&want.data, width, px),
+                        "5-3 analysis {context}"
+                    );
+                    let got =
+                        sd_2d_9x7_band_rows(reals.clone(), width, height, i0, j0, threads).unwrap();
+                    let want = sd_2d_9x7_threaded(reals.clone(), width, height, i0, j0, 1).unwrap();
+                    assert_eq!((got.width, got.lows), (width, lows_x), "{context}");
+                    assert_eq!(
+                        bits(&got.data),
+                        bits(&rows_as_bands(&want.data, width, px)),
+                        "9-7 analysis {context}"
+                    );
+                }
+            }
+        }
+    }
+
     #[test]
     fn interleave_places_every_band_sample_at_its_lattice_site() {
         // Every lattice a tile-component can produce: `w × h` samples

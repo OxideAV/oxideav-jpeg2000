@@ -256,7 +256,8 @@ folded back in their coding order, so the encoder emits **byte-identical** codes
 at every thread count, and a corrupt stream reports the same error.
 `tests/thread_budget.rs` pins this (and the `contract` /
 `roundtrip_encode` fuzz targets check it on every input);
-`examples/perf_suite.rs` times the standard cases at any budget and
+`examples/perf_suite.rs` times the standard cases at any budget,
+`examples/t1_bench.rs` the block coder on its own, and
 `examples/corpus_hash.rs` prints output hashes over a corpus for
 comparing two builds.
 

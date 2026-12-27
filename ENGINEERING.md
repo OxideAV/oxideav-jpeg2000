@@ -258,6 +258,114 @@ those loads behind every decision. Halving this coder needs both
 candidate contexts of a decision loaded ahead and chosen afterwards;
 that restructuring is not done.
 
+#### Wavelet and plane stages, before and after
+
+With the block coders where they are, what is left around them was
+taken next: for an HTJ2K picture the wavelet, the component transform
+and the plane handling were 40 – 60 % of one worker's time.
+
+* **Row filters on bands.** A lifting step on a woven row reads every
+  second sample and its two neighbours: a strided loop the compiler
+  left scalar. A row is now filtered as its two bands — the low-pass
+  samples and the high-pass samples, each contiguous — so a step is
+  three contiguous streams. Synthesis never weaves first: the two band
+  rows of a lattice row are read where they lie in the sub-bands,
+  filtered into a working row and woven once into the lattice (which
+  used to be written by the interleave and rewritten by the filter).
+  Analysis leaves each filtered row as its two bands, and the
+  sub-band split that follows copies contiguous runs.
+* **Column filters in a rolling order.** A column filter used to make
+  one pass over a strip per lifting step — six for the 9-7 kernel —
+  and a strip of a large picture does not stay in the first-level
+  cache between passes. The steps are now applied in a rolling order:
+  when the scan reaches a row, that row takes the first step, the row
+  above it the second, and so on. Each step still finds its two
+  neighbours exactly as a whole pass of the previous step would have
+  left them, so the samples are bit-identical, and a row is finished
+  within four rows of being read.
+* **One pass for Annex G.** The inverse component transform, the
+  rounding of the irreversible path, the level shift and the clamp
+  were four or five passes over three planes; they are one.
+* **Encoder set-up.** The HT encoder gathers a block's magnitudes and
+  signs straight from the sub-band plane (it used to build the
+  Annex D coder's per-sample records first); the picture's samples are
+  unpacked with the pixel size as a constant.
+
+One worker, interleaved runs of the previous build (`1322db7`) and
+this one on the same machine, milliseconds, fastest round, encode /
+decode; codestream and decoded-sample hashes identical over the
+fixtures, the fuzz corpus, the staged conformance streams and the
+encoder option matrix (`corpus_hash`, 21 635 lines), at one and at
+four workers:
+
+| case | encode | decode |
+|---|---|---|
+| RGB8 1024², lossless 5-3 | 97.0 → 96.0 | 85.2 → 82.5 |
+| RGB16 1024², lossless 5-3 | 255.1 → 250.3 | 210.6 → 206.7 |
+| RGB8 512², lossy 9-7 | 33.2 → 32.4 | 29.6 → 27.9 |
+| RGB8 512², lossy 9-7, rate-controlled | 44.8 → 44.0 | 8.6 → 7.3 |
+| RGB8 1024², lossy 9-7 | 131.5 → 126.8 | 115.0 → 110.8 |
+| RGB8 1024², lossless, 64 tiles of 128² | 102.3 → 100.0 | 88.6 → 87.2 |
+| RGB8 1024², lossless HTJ2K | 17.6 → 15.4 (×1.15) | 13.2 → 11.3 (×1.16) |
+| RGB8 1024², lossy 9-7 HTJ2K | 25.2 → 21.3 (×1.18) | 20.5 → 16.2 (×1.26) |
+| RGB8 3840×2160, lossless 5-3 | 776 → 769 | 683 → 670 |
+| RGB8 4000×3000, lossless 5-3 | 1136 → 1116 | 992 → 973 |
+| RGB8 4000×3000, lossy 9-7 | 1542 → 1471 | 1354 → 1301 |
+| RGB8 4000×3000, lossless HTJ2K | 227 → 201 (×1.13) | 169 → 151 (×1.12) |
+| RGB8 4000×3000, lossy 9-7 HTJ2K | 330 → 282 (×1.17) | 281 → 223 (×1.26) |
+
+Decoding the 12 MP pictures two resolution levels down
+(`perf_suite --reduce 2`): lossless 5-3 76.8 → 75.8, lossy 9-7
+83.6 → 81.4, lossy 9-7 HTJ2K 18.7 → 15.2. With eight workers the
+stages outside the block coders weigh more, and so does the change —
+12 MP, encode / decode: lossy 9-7 HTJ2K 112 → 82 / 122 → 87, lossless
+HTJ2K 73 → 60 / 55 → 45, lossy 9-7 294 → 267 / 260 → 234, lossless
+5-3 199 → 196 / 166 → 159. Peak resident memory is unchanged (12 MP
+RGB8 lossless decode 306 → 312 MiB, lossy 581 → 589 MiB, within the
+run-to-run spread).
+
+For scale, `opj_decompress -threads 1`, run as a black box on the same
+streams, reports 157 ms for the RGB8 1024² lossless picture, 384 ms
+for the RGB16 one, 181 ms for the lossy one, 1650 ms for the 12 MP
+lossless one and 42 ms for the HTJ2K one (its own timer; the figures
+above are this crate's contract API, output packing included).
+
+#### Part 1 block coder: measured again, and dropped
+
+`examples/t1_bench.rs` runs the Annex D coder on its own over 64×64
+blocks of three depths (about 31 / 51 / 76 ns per sample decoding and
+36 / 62 / 94 encoding on this machine, 5.4 – 5.7 ns per decision).
+Replaying a recorded decision sequence splits a decode into its two
+halves: the passes with the decisions fed from a list instead of the
+arithmetic decoder take 2.8 – 3.2 ns per decision, and the arithmetic
+decoder fed the recorded contexts with no pass around it 3.0 – 3.5 ns.
+The two add up to the whole: neither hides behind the other.
+
+Four more restructurings of the decoder were built on that, decode
+the same streams, and were dropped on cycle counts:
+
+* the significance grid kept in a register of its own, so that the
+  next Table D.1 label does not wait for a sign still being decoded:
+  2.5 % more instructions, cycles unchanged;
+* the context of the latest decision of each class (significance,
+  sign, refinement) held in registers together with both of its
+  successor states, so that consecutive decisions on one context
+  involve no table read and no store-to-load round trip: up to 13 %
+  faster on the bare decision sequence of deep blocks (nothing on
+  shallow ones), but 21 % more instructions and 4 – 8 % more cycles
+  inside the passes;
+* on top of that, a significance pass with no branch on a decoded
+  decision — both candidate contexts of the next decision read ahead
+  and selected afterwards, the sign decoded with an estimate of zero
+  when the sample stays insignificant: 15 – 25 % slower in
+  `t1_bench`, as the earlier attempt was;
+* the refinement queue written through a four-slot window per column
+  (one bounds check instead of four): within the noise.
+
+The Part 1 coder therefore stands as it was: it is about 90 % of a
+Part 1 picture, and the figures of this pass for those pictures
+(1 – 4 %) are what the stages around it could give.
+
 ## Interoperability, measured
 
 A live matrix against the command-line tools on the development

@@ -3,7 +3,7 @@
 //! ```text
 //! cargo run --release --example perf_suite -- [--threads N] [--rounds N]
 //!     [--case SUBSTRING] [--only enc|dec] [--registry] [--hash-only]
-//!     [--save DIR] [--load DIR]
+//!     [--save DIR] [--load DIR] [--reduce N]
 //! ```
 //!
 //! Cases: `rgb8-1024` and `rgb16-1024` lossless 5-3, `rgb8-512` lossy
@@ -27,6 +27,11 @@
 //! `--load DIR` (with `--only dec`) reads the codestream from there
 //! instead of encoding, so the process holds nothing but the decode —
 //! the shape to measure decoder peak memory with.
+//!
+//! `--reduce N` decodes with the `N` highest resolution levels
+//! discarded (the multi-resolution path: a picture `2^N` times smaller
+//! each way); the lossless comparison against the source is then
+//! skipped.
 //!
 //! `--registry` drives the same cases through the framework
 //! `Encoder` / `Decoder` adapters (requires the default `registry`
@@ -383,6 +388,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let mut filter: Option<String> = None;
     let mut registry = false;
     let mut hash_only = false;
+    let mut reduce = 0u8;
     let mut only: Option<String> = None;
     let mut save: Option<std::path::PathBuf> = None;
     let mut load: Option<std::path::PathBuf> = None;
@@ -402,10 +408,11 @@ fn main() -> Result<(), Box<dyn Error>> {
             "--load" => load = Some(value()?.into()),
             "--registry" => registry = true,
             "--hash-only" => hash_only = true,
+            "--reduce" => reduce = value()?.parse()?,
             _ => {
                 return Err(io::Error::other(
                     "use [--threads N] [--rounds N] [--case SUBSTRING] [--only enc|dec] \
-                     [--registry] [--hash-only] [--save DIR] [--load DIR]",
+                     [--registry] [--hash-only] [--save DIR] [--load DIR] [--reduce N]",
                 )
                 .into());
             }
@@ -429,6 +436,9 @@ fn main() -> Result<(), Box<dyn Error>> {
         Some("dec") => (0, rounds),
         Some(_) => return Err(io::Error::other("--only takes enc or dec").into()),
     };
+    if reduce != 0 && registry {
+        return Err(io::Error::other("--reduce is a contract-path option").into());
+    }
     if load.is_some() && (encode_rounds != 0 || registry) {
         return Err(io::Error::other("--load needs --only dec on the contract path").into());
     }
@@ -454,7 +464,9 @@ fn main() -> Result<(), Box<dyn Error>> {
             None => Some(synthetic_rgb(case.width, case.height, case.bits)?),
         };
         let encode_options = case.options.clone().with_threads(threads);
-        let decode_options = DecodeOptions::new().with_threads(threads);
+        let decode_options = DecodeOptions::new()
+            .with_threads(threads)
+            .with_reduce(reduce);
         #[cfg(feature = "registry")]
         let frame = image.as_ref().map(registry_path::frame);
 
@@ -505,6 +517,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             let elapsed = start.elapsed();
             if let Some(image) = &image
                 && case.lossless
+                && reduce == 0
                 && decoded.planes.first().map(|p| &p.data) != image.planes.first().map(|p| &p.data)
             {
                 return Err(io::Error::other("lossless decode changed the samples").into());
