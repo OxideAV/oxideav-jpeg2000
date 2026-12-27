@@ -4,6 +4,12 @@ All notable changes to `oxideav-jpeg2000` are recorded here.
 
 ## [Unreleased]
 
+## [0.0.22](https://github.com/OxideAV/oxideav-jpeg2000/compare/v0.0.21...v0.0.22) - 2026-12-27
+
+### Other
+
+- Require oxideav-core 0.3
+
 ## [0.0.21](https://github.com/OxideAV/oxideav-jpeg2000/compare/v0.0.20...v0.0.21) - 2026-12-27
 
 ### Other
